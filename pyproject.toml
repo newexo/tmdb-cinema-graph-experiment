@@ -1,6 +1,6 @@
 [project]
 name = "tmdb_cinema_graph"
-version = "0.0.1"
+version = "0.1.0"
 description = "A TMDb client with a database cache, for building cinema graphs"
 authors = [{ name = "Reuben Brasher", email = "rkbrasher@gmail.com" }]
 license = "MIT"
@@ -9,7 +9,11 @@ readme = "README.md"
 # themselves at <4.0 against an unbounded range. Equivalent to the old
 # Poetry-style `python = "^3.11.5"`. The floor is art-graph's.
 requires-python = ">=3.11.5,<4.0"
-dependencies = []
+dependencies = [
+    "pydantic>=2.7.3,<3.0.0",
+    "httpx>=0.28.0,<0.29.0",
+    "sqlalchemy>=2.0.49,<3.0.0",
+]
 
 [tool.poetry]
 packages = [{ include = "tmdb_cinema_graph" }]
@@ -21,10 +25,13 @@ include = ["data/*", "README.md"]
 
 [tool.poetry.group.dev.dependencies]
 pytest = "^9.1.1"
+pytest-asyncio = "^1.3.0"
 coverage = "^7.16.0"
 ruff = "^0.16.7"
 vulture = "^2.16"
 deptry = "^0.25.1"
+# The cache's concurrency and expiry tests run against Postgres in CI.
+psycopg = {extras = ["binary"], version = "^3.3.10"}
 
 # Optional: NOT installed by a plain `poetry install`.
 # Use `poetry install --with notebook` when you need it.
@@ -56,6 +63,7 @@ select = ["E", "F", "I", "UP", "ERA001"]
 
 [tool.pytest.ini_options]
 testpaths = ["tmdb_cinema_graph/tests"]
+asyncio_mode = "auto"
 
 [tool.coverage.run]
 omit = [
