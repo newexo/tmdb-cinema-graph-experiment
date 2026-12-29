@@ -75,3 +75,49 @@ jobs:
     # catching packaging errors that a source-tree test run cannot see.
     - name: Test the built wheel
       run: make test-wheel
+
+  postgres:
+    # The cache's concurrency and expiry tests need a real Postgres (row locks,
+    # ON CONFLICT); without TEST_DATABASE_URL they skip.
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/test
+
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Set up Python
+      uses: actions/setup-python@v7
+      with:
+        python-version: "3.12"
+
+    - name: Install Poetry
+      uses: snok/install-poetry@v1
+      with:
+        version: 2.4.3
+        virtualenvs-create: true
+        virtualenvs-in-project: true
+
+    - name: Install dependencies
+      run: poetry install --only main,dev
+
+    - name: Run tests against Postgres
+      run: >-
+        poetry run pytest -v
+        tmdb_cinema_graph/tests/test_cache_concurrency.py
+        tmdb_cinema_graph/tests/test_cache_expiry.py
+        tmdb_cinema_graph/tests/test_cache_schema.py
+        tmdb_cinema_graph/tests/test_cache_operations.py

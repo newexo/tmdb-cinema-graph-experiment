@@ -6,6 +6,71 @@ It is the home of the TMDb client the
 [Cinema Game](https://github.com/ChiPowers/cinema_game) uses, which was
 previously part of [Art Graph](https://github.com/newexo/artist-graph).
 
+## The client
+
+`tmdb_cinema_graph` provides an async client for the
+[TMDb API](https://www.themoviedb.org/documentation/api):
+
+- **`TMDbClient`** -- async HTTP client for searching people, movies, credits
+- **`CachedTMDbClient`** -- wraps `TMDbClient` with SQLAlchemy-backed caching
+  (person, movie, and credit tables). The caller provides the database engine.
+- **`MovieFilter`** -- client-side filtering for movies by language, rating,
+  vote count, popularity, and genre
+
+See [docs/tmdb_fields.md](docs/tmdb_fields.md) for field descriptions and
+typical value ranges.
+
+## Cache behaviour
+
+Movie casts are essentially immutable once fetched. Actor filmographies grow
+over time. The cache records when each movie's cast and each person's
+filmography was last fetched in full, and both `get_movie_cast` and
+`get_person_movies` accept a `trust_cache` parameter:
+
+- `get_movie_cast(movie_id, trust_cache=True)` -- trusts cache by default
+- `get_person_movies(person_id, trust_cache=False)` -- hits API by default
+
+## Cache expiry
+
+Every cached row records when it was fetched. `CachedTMDbClient` requires a
+`max_age`, and treats anything older as absent, fetching it from TMDb again:
+
+```python
+from datetime import timedelta
+
+client = CachedTMDbClient(config, engine=engine, max_age=timedelta(days=90))
+```
+
+The client never deletes expired data. To delete it, call `purge_expired`
+when your service chooses, for example at startup or on a schedule:
+
+```python
+from tmdb_cinema_graph.cache.operations import purge_expired
+
+purge_expired(engine, max_age=timedelta(days=90))  # rows deleted, per table
+```
+
+It is safe to run while other processes are writing to the cache. The library
+sets no limit of its own: the right `max_age` depends on the data source's
+terms. TMDb's API terms, for example, forbid caching its data for longer than
+six months.
+
+## Moving from Art Graph
+
+Art Graph shipped this client as `art_graph.cinema_data_providers` up to
+v0.5.2, and removed it in v1.0.1. The modules and classes keep their names, so
+replace that prefix with `tmdb_cinema_graph`:
+
+```python
+# before
+from art_graph.cinema_data_providers.tmdb.client import TMDbClient
+
+# after
+from tmdb_cinema_graph.tmdb.client import TMDbClient
+```
+
+The cache's tables are the same, so an existing cache database keeps working.
+
 ## Setup
 
 ```bash
@@ -21,3 +86,14 @@ poetry install
 `make format` fixes formatting and import order. The other targets, and the
 conventions they enforce, come from [the template](https://github.com/newexo/template)
 this project was created from; its README explains them.
+
+## Acknowledgements
+
+This code began as part of [Art Graph](https://github.com/newexo/artist-graph),
+and before that the [Cinema Game](https://github.com/ChiPowers/cinema_game),
+developed by Chivon Powers and Reuben Brasher. It behaves as it did in Art Graph
+v0.5.2; only its import paths changed, and its annotations and import order
+were modernized by the linter.
+
+Movie and actor data provided by [TMDb](https://www.themoviedb.org). This
+product uses the TMDb API but is not endorsed or certified by TMDb.

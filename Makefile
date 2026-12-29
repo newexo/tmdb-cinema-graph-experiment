@@ -83,8 +83,10 @@ test-wheel:
 	@# example tests that mock a vendor symbol), install them here instead,
 	@# naming your catch-all extra in place of [all]:
 	@#   ./.wheeltest/bin/pip install --quiet "$$(ls dist/*.whl)[all]" pytest
-	./.wheeltest/bin/pip install --quiet dist/*.whl pytest
-	cd "$$(mktemp -d)" && $(CURDIR)/.wheeltest/bin/python -m pytest --pyargs $(PACKAGE).tests -q
+	@# The client's tests are async: they need pytest-asyncio, and the mode that
+	@# pyproject.toml sets, since they run outside the project directory.
+	./.wheeltest/bin/pip install --quiet dist/*.whl pytest pytest-asyncio
+	cd "$$(mktemp -d)" && $(CURDIR)/.wheeltest/bin/python -m pytest -o asyncio_mode=auto --pyargs $(PACKAGE).tests -q
 	rm -rf .wheeltest
 	@echo "shipped tests pass against the installed wheel"
 
