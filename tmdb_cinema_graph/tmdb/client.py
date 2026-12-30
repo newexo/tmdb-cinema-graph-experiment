@@ -5,6 +5,9 @@ returned as raw TMDb paths; callers can prefix them with ``config.image_base``
 or ``config.backdrop_base`` via ``build_image_url``.
 """
 
+import logging
+import re
+
 import httpx
 
 from ..tmdb_models import (
@@ -16,6 +19,29 @@ from ..tmdb_models import (
     PersonMovieCredits,
 )
 from .config import TMDbConfig
+
+# TMDb's v3 API takes the key as a URL parameter. httpx logs each request's URL,
+# and puts it in the message of every HTTPStatusError.
+_API_KEY = re.compile(r"(api_key=)[^&\s'\"]+")
+
+
+def redact(text: str) -> str:
+    """``text`` with the value of every ``api_key`` URL parameter hidden."""
+    return _API_KEY.sub(r"\1REDACTED", text)
+
+
+class _RedactKey(logging.Filter):
+    """Hides the key in httpx's log records before any handler sees them."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        record.msg = redact(record.getMessage())
+        record.args = None
+        return True
+
+
+_httpx_logger = logging.getLogger("httpx")
+if not any(isinstance(f, _RedactKey) for f in _httpx_logger.filters):
+    _httpx_logger.addFilter(_RedactKey())
 
 
 class TMDbClient:
@@ -35,7 +61,13 @@ class TMDbClient:
                 params={"api_key": self.config.api_key, **(params or {})},
                 timeout=self.config.timeout,
             )
-            response.raise_for_status()
+            try:
+                response.raise_for_status()
+            except httpx.HTTPStatusError as error:
+                # from None: the original, chained, would print the key.
+                raise httpx.HTTPStatusError(
+                    redact(str(error)), request=error.request, response=error.response
+                ) from None
             return response.json()
 
     async def search_person(self, name: str) -> Person | None:
