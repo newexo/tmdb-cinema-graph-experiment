@@ -122,6 +122,14 @@ def test_the_api_is_described_by_its_openapi_schema():
     }
 
 
+def test_a_film_is_described_without_a_backdrop():
+    """The game shows a film's poster, never its backdrop (ADR 0012)."""
+    schemas = _client().get("/openapi.json").json()["components"]["schemas"]
+
+    assert set(schemas["Movie"]["properties"]) == {"id", "title", "year", "poster_url"}
+    assert "backdrop_url" not in schemas["MovieStep"]["properties"]
+
+
 # -- films by title ------------------------------------------------------------
 
 
@@ -139,14 +147,12 @@ def test_movies_are_the_candidates_for_a_title_best_first():
                 "title": "The Departed",
                 "year": "2006",
                 "poster_url": "https://image.tmdb.org/t/p/w500/poster1422.jpg",
-                "backdrop_url": None,
             },
             {
                 "id": "7",
                 "title": "Other",
                 "year": "2006",
                 "poster_url": "https://image.tmdb.org/t/p/w500/poster7.jpg",
-                "backdrop_url": None,
             },
         ]
     }
@@ -323,7 +329,6 @@ WALKED = {
             "id": "1422",
             "year": "2006",
             "poster_url": "/p.jpg",
-            "backdrop_url": None,
         },
         {"type": "actor", "name": "Jack Nicholson", "id": "514", "profile_url": None},
     ],
@@ -379,7 +384,6 @@ def test_a_puzzle_is_the_walks_in_the_apis_terms(walk):
                 "title": "The Departed",
                 "year": "2006",
                 "poster_url": "/p.jpg",
-                "backdrop_url": None,
             },
             {"type": "actor", "id": "514", "name": "Jack Nicholson", "image_url": None},
         ],

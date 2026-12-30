@@ -91,7 +91,7 @@ API:
 | `GET /v1/puzzles?difficulty=` | a puzzle of that difficulty (`easy`, `medium` or `hard`): its two ends, a known solution alternating actors and films, and `min_moves` |
 
 People are `{id, name, image_url}` and films are `{id, title, year,
-poster_url, backdrop_url}`, with IDs as strings. Typed titles and names are
+poster_url}`, with IDs as strings. Typed titles and names are
 trimmed. Names are matched against a cast exactly, then fuzzily, with
 `rapidfuzz`; never with an AI model. An unknown film is a 404, and a refusal
 from TMDb (429 or 5xx) is a 503.

@@ -57,11 +57,12 @@ class Person(BaseModel):
 
 
 class Movie(BaseModel):
+    """A film, shown by its poster (cinema-game ADR 0012)."""
+
     id: str
     title: str
     year: str | None
     poster_url: str | None
-    backdrop_url: str | None
 
 
 class Movies(BaseModel):
@@ -115,7 +116,6 @@ def _movie(movie: TMDbMovie) -> Movie:
         title=movie.title,
         year=movie.year,
         poster_url=movie.poster_url,
-        backdrop_url=movie.backdrop_url,
     )
 
 
@@ -132,7 +132,6 @@ def _step(step: dict) -> ActorStep | MovieStep:
         title=step["title"],
         year=step["year"],
         poster_url=step["poster_url"],
-        backdrop_url=step["backdrop_url"],
     )
 
 
