@@ -1,4 +1,4 @@
-"""ensure_schema upgrades a cache written before credits were unique."""
+"""ensure_schema creates the cache, and refuses one an older version made."""
 
 import logging
 
@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy import create_engine, inspect, text
 
 from tmdb_cinema_graph.cache.orm_models import Base
-from tmdb_cinema_graph.cache.schema import ensure_schema
+from tmdb_cinema_graph.cache.schema import StaleCacheSchema, ensure_schema
 
 
 @pytest.fixture
@@ -90,29 +90,47 @@ def test_fresh_database_gets_the_constraint(engine):
     assert {"person_id", "movie_id"} in unique_columns(engine)
 
 
-def test_old_schema_is_recreated_with_the_constraint(engine, caplog):
+def count(engine, table):
+    with engine.connect() as conn:
+        return conn.execute(text(f"SELECT count(*) FROM {table}")).scalar()
+
+
+def test_a_schema_without_unique_credits_is_refused_and_kept(engine):
     make_old_schema(engine)
 
-    with caplog.at_level(logging.WARNING):
+    with pytest.raises(StaleCacheSchema):
         ensure_schema(engine)
 
-    assert {"person_id", "movie_id"} in unique_columns(engine)
-    with engine.connect() as conn:
-        assert conn.execute(text("SELECT count(*) FROM credit")).scalar() == 0
-    assert "dropping and recreating" in caplog.text
+    assert {"person_id", "movie_id"} not in unique_columns(engine)
+    assert count(engine, "credit") == 2
 
 
-def test_schema_without_fetch_timestamps_is_recreated(engine, caplog):
+def test_a_schema_without_fetch_timestamps_is_refused_and_kept(engine):
     make_unexpiring_schema(engine)
 
-    with caplog.at_level(logging.WARNING):
+    with pytest.raises(StaleCacheSchema):
         ensure_schema(engine)
 
-    columns = {c["name"] for c in inspect(engine).get_columns("person")}
-    assert {"fetched_at", "filmography_fetched_at"} <= columns
-    with engine.connect() as conn:
-        assert conn.execute(text("SELECT count(*) FROM person")).scalar() == 0
-    assert "dropping and recreating" in caplog.text
+    assert count(engine, "person") == 1
+
+
+def test_a_schema_without_the_films_votes_is_refused_and_kept(engine):
+    """The schema before cinema-game ADR 0012, which the 0.1 series makes."""
+    Base.metadata.create_all(engine)
+    with engine.begin() as conn:
+        for column in ("original_language", "vote_average", "vote_count"):
+            conn.execute(text(f"ALTER TABLE movie DROP COLUMN {column}"))
+        conn.execute(
+            text(
+                "INSERT INTO movie (tmdb_id, title, fetched_at) "
+                "VALUES (2, 'M', CURRENT_TIMESTAMP)"
+            )
+        )
+
+    with pytest.raises(StaleCacheSchema, match="movie"):
+        ensure_schema(engine)
+
+    assert count(engine, "movie") == 1
 
 
 def test_current_schema_is_left_alone(engine, caplog):
@@ -152,7 +170,7 @@ def postgres_engine():
     eng.dispose()
 
 
-def test_old_schema_is_recreated_on_postgres(postgres_engine):
+def test_old_schema_is_refused_on_postgres(postgres_engine):
     Base.metadata.create_all(postgres_engine)
     with postgres_engine.begin() as conn:
         conn.execute(text("ALTER TABLE credit DROP CONSTRAINT uq_credit_person_movie"))
@@ -174,8 +192,8 @@ def test_old_schema_is_recreated_on_postgres(postgres_engine):
         )
     assert {"person_id", "movie_id"} not in unique_columns(postgres_engine)
 
-    ensure_schema(postgres_engine)
+    with pytest.raises(StaleCacheSchema):
+        ensure_schema(postgres_engine)
 
-    assert {"person_id", "movie_id"} in unique_columns(postgres_engine)
-    with postgres_engine.connect() as conn:
-        assert conn.execute(text("SELECT count(*) FROM credit")).scalar() == 0
+    assert {"person_id", "movie_id"} not in unique_columns(postgres_engine)
+    assert count(postgres_engine, "credit") == 2

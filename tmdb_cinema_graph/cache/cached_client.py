@@ -84,6 +84,9 @@ class CachedTMDbClient(TMDbClient):
                     release_date=credit.movie.release_date,
                     poster_path=credit.movie.poster_path,
                     popularity=credit.movie.popularity,
+                    original_language=credit.movie.original_language,
+                    vote_average=credit.movie.vote_average,
+                    vote_count=credit.movie.vote_count,
                     character=credit.character,
                     order=credit.credit_order,
                 )
