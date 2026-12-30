@@ -132,6 +132,7 @@ def test_the_client_is_built_on_postgres():
     Base.metadata.drop_all(engine)
 
 
+@pytest.mark.usefixtures("restore_root_logger")
 def test_the_app_is_built_from_the_environment(environ, monkeypatch):
     for name, value in environ.items():
         monkeypatch.setenv(name, value)
