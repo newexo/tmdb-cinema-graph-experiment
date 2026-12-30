@@ -10,6 +10,7 @@ from datetime import timedelta
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
+from ..filters import is_unused
 from ..tmdb.client import TMDbClient
 from ..tmdb.config import TMDbConfig
 from ..tmdb_models import CastMember, Movie, MovieCreditRole, Person
@@ -24,10 +25,13 @@ from .schema import ensure_schema
 
 
 class CachedTMDbClient(TMDbClient):
-    """A TMDb client that reads filmographies and casts from a cache when asked.
+    """A TMDb client that answers filmographies and casts from a cache.
 
-    Every fetch from TMDb is written to the cache. Only a filmography or cast
-    fetched in full and within ``max_age`` is read back.
+    A filmography or cast missing from the cache, or older than ``max_age``,
+    is fetched from TMDb in one request, together with its person or movie,
+    and cached in full. Films the game never uses are not cached, and are left
+    out of filmographies, so that a cached answer and a fresh one agree
+    (cinema-game ADR 0012).
     """
 
     def __init__(self, config: TMDbConfig, engine: Engine, *, max_age: timedelta):
@@ -133,29 +137,25 @@ class CachedTMDbClient(TMDbClient):
     # -- API ----------------------------------------------------------------
 
     async def get_person_movies(
-        self, person_id: int, limit: int = 20, trust_cache: bool = False
+        self, person_id: int, limit: int = 20, trust_cache: bool = True
     ) -> list[MovieCreditRole]:
         """The movies a person acted in, most popular first.
+
+        Films the game never uses are left out.
 
         Args:
             person_id: The person's TMDb id.
             limit: The most movies to return.
-            trust_cache: Whether to return a cached filmography. Off by
-                default, so a filmography is fetched from TMDb unless the
-                caller asks otherwise.
+            trust_cache: Whether to answer from the cache. On by default.
         """
         if trust_cache:
             cached = await asyncio.to_thread(self._read_person_movies, person_id, limit)
             if cached is not None:
                 return cached
 
-        movies = await super().get_person_movies(person_id, limit=limit)
-
-        person = await self.search_person_by_id(person_id)
-        if person is not None:
-            await asyncio.to_thread(self._write_person_movies, person, movies)
-
-        return movies
+        person, movies = await self.get_person_with_movies(person_id)
+        await asyncio.to_thread(self._write_person_movies, person, movies)
+        return [m for m in movies if not is_unused(m)][:limit]
 
     async def get_movie_cast(
         self, movie_id: int, trust_cache: bool = True
@@ -171,22 +171,7 @@ class CachedTMDbClient(TMDbClient):
             if cached is not None:
                 return cached
 
-        cast = await super().get_movie_cast(movie_id)
-
-        movie = await self.search_movie_by_id(movie_id)
-        if movie is not None:
-            await asyncio.to_thread(self._write_movie_cast, movie, cast)
-
+        # The cast of a film the game never uses is answered, but not cached.
+        movie, cast = await self.get_movie_with_cast(movie_id)
+        await asyncio.to_thread(self._write_movie_cast, movie, cast)
         return cast
-
-    async def search_person_by_id(self, person_id: int) -> Person | None:
-        """Get person details by ID, used to populate cache records."""
-        return await self.get_person_details(person_id)
-
-    async def search_movie_by_id(self, movie_id: int) -> Movie | None:
-        """Get movie details by ID, used to populate cache records."""
-        try:
-            data = await self._get(f"/movie/{movie_id}")
-            return Movie(**data)
-        except Exception:
-            return None
