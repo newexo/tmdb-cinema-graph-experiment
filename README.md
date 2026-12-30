@@ -55,6 +55,27 @@ sets no limit of its own: the right `max_age` depends on the data source's
 terms. TMDb's API terms, for example, forbid caching its data for longer than
 six months.
 
+## The data-source service
+
+`tmdb_cinema_graph.service` serves TMDb to the Cinema Game as a data source
+over HTTP, so that the game holds no TMDb code, key or cache of its own
+(cinema-game ADR 0011). It is installed with the `service` extra; the client
+and cache need none of it:
+
+```bash
+pip install "tmdb_cinema_graph[service]"
+```
+
+`create_app()` in `tmdb_cinema_graph.service.app` builds the FastAPI
+application. Version 1 of its API:
+
+| Endpoint | Answers |
+| --- | --- |
+| `GET /v1/health` | `{"status": "ok"}` |
+| `GET /v1/about` | the source (`"tmdb"`), whether its data may be used with AI (`false`, under TMDb's terms), and the attribution TMDb requires |
+
+FastAPI publishes the API's schema at `/openapi.json`.
+
 ## Moving from Art Graph
 
 Art Graph shipped this client as `art_graph.cinema_data_providers` up to
@@ -77,8 +98,11 @@ The cache's tables are the same, so an existing cache database keeps working.
 conda create -n tmdb-graph python=3.12
 conda activate tmdb-graph
 pip install poetry==2.5.1
-poetry install
+poetry install --extras service
 ```
+
+Without `--extras service`, the client and cache install alone, and the
+service's tests cannot run.
 
 ## Development
 
