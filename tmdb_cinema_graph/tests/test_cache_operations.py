@@ -19,6 +19,7 @@ from tmdb_cinema_graph.cache.orm_models import (
 )
 from tmdb_cinema_graph.tmdb_models import (
     CastMember,
+    Genre,
     Movie,
     MovieCreditRole,
     Person,
@@ -207,3 +208,122 @@ class TestOverlappingData:
             person_a_movies = get_cached_person_movies(session, 6193)
             assert len(person_a_movies) == 1
             assert person_a_movies[0].character == "Cobb"
+
+
+# -- what the game uses (cinema-game ADR 0012) --------------------------------
+
+
+def film(id: int, **fields) -> MovieCreditRole:
+    return MovieCreditRole(id=id, title=f"Film {id}", **fields)
+
+
+class TestStoredFields:
+    def test_a_film_keeps_its_language_and_votes(self):
+        engine = in_memory_engine()
+        person = Person(id=1, name="Someone")
+        rated = film(100, original_language="fr", vote_average=7.5, vote_count=1200)
+
+        with Session(bind=engine) as session:
+            store_person_movies(session, person, [rated])
+
+        with Session(bind=engine) as session:
+            stored = session.get(MovieRecord, 100)
+            assert stored.original_language == "fr"
+            assert stored.vote_average == 7.5
+            assert stored.vote_count == 1200
+
+    def test_a_cast_keeps_its_films_language_and_votes(self):
+        engine = in_memory_engine()
+        movie = Movie(id=100, title="Film", vote_average=6.0, vote_count=300)
+
+        with Session(bind=engine) as session:
+            store_movie_cast(session, movie, [CastMember(id=1, name="Someone")])
+
+        with Session(bind=engine) as session:
+            stored = session.get(MovieRecord, 100)
+            assert stored.original_language == "en"
+            assert (stored.vote_average, stored.vote_count) == (6.0, 300)
+
+
+class TestUnusedFilmsAreNotStored:
+    def test_a_filmography_keeps_only_films_the_game_uses(self):
+        engine = in_memory_engine()
+        person = Person(id=1, name="Someone")
+        films = [
+            film(100),
+            film(101, adult=True),
+            film(102, softcore=True),
+            film(103, genre_ids=[18, 99]),  # a documentary
+            film(104, genre_ids=[10770]),  # a TV film
+        ]
+
+        with Session(bind=engine) as session:
+            store_person_movies(session, person, films)
+
+        with Session(bind=engine) as session:
+            assert [c.movie_id for c in get_cached_person_movies(session, 1)] == [100]
+            assert session.query(MovieRecord).count() == 1
+
+    def test_an_unused_films_cast_is_not_stored(self):
+        engine = in_memory_engine()
+        adult = Movie(id=100, title="Film", adult=True)
+
+        with Session(bind=engine) as session:
+            store_movie_cast(session, adult, [CastMember(id=1, name="Someone")])
+
+        with Session(bind=engine) as session:
+            assert get_cached_movie_cast(session, 100) is None
+            assert session.query(PersonRecord).count() == 0
+
+    def test_genres_as_film_details_give_them(self):
+        """A film fetched directly lists ``genres``, not ``genre_ids``."""
+        engine = in_memory_engine()
+        documentary = Movie(
+            id=100, title="Film", genres=[Genre(id=99, name="Documentary")]
+        )
+
+        with Session(bind=engine) as session:
+            store_movie_cast(session, documentary, [CastMember(id=1, name="Someone")])
+
+        with Session(bind=engine) as session:
+            assert get_cached_movie_cast(session, 100) is None
+
+
+class TestCastOrder:
+    def test_a_cast_comes_back_in_billing_order(self):
+        """Even when a cast member's filmography was cached first."""
+        engine = in_memory_engine()
+        with Session(bind=engine) as session:
+            store_person_movies(
+                session, Person(id=3, name="Third"), [film(100, order=2)]
+            )
+        with Session(bind=engine) as session:
+            store_movie_cast(
+                session,
+                Movie(id=100, title="Film 100"),
+                [
+                    CastMember(id=1, name="First", order=0),
+                    CastMember(id=2, name="Second", order=1),
+                    CastMember(id=3, name="Third", order=2),
+                ],
+            )
+
+        with Session(bind=engine) as session:
+            names = [c.person.name for c in get_cached_movie_cast(session, 100)]
+            assert names == ["First", "Second", "Third"]
+
+    def test_unbilled_cast_members_come_last(self):
+        engine = in_memory_engine()
+        with Session(bind=engine) as session:
+            store_movie_cast(
+                session,
+                Movie(id=100, title="Film 100"),
+                [
+                    CastMember(id=1, name="Unbilled", order=None),
+                    CastMember(id=2, name="Billed", order=0),
+                ],
+            )
+
+        with Session(bind=engine) as session:
+            names = [c.person.name for c in get_cached_movie_cast(session, 100)]
+            assert names == ["Billed", "Unbilled"]

@@ -537,3 +537,29 @@ class TestMaxAge:
         ):
             await client.get_movie_cast(27205)
             mock_api.assert_called_once()
+
+
+async def test_a_cached_film_passes_the_filter_a_fresh_one_passes(client, engine):
+    """Cached films kept their votes and language (cinema-game ADR 0012)."""
+    from sqlalchemy.orm import Session
+
+    from tmdb_cinema_graph.cache.operations import store_person_movies
+    from tmdb_cinema_graph.filters import MovieFilter
+
+    rated = MovieCreditRole(
+        id=100,
+        title="Rated",
+        original_language="en",
+        vote_average=7.0,
+        vote_count=900,
+        popularity=30.0,
+    )
+    easy = MovieFilter(min_vote_average=5.5, min_vote_count=500, min_popularity=5.0)
+    assert easy.accepts(rated)
+    with Session(bind=engine) as session:
+        store_person_movies(session, PERSON, [rated])
+
+    cached = await client.get_person_movies(PERSON.id, trust_cache=True)
+
+    assert [m.id for m in cached] == [100]
+    assert easy.accepts(cached[0])
