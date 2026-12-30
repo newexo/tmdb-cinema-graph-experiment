@@ -111,13 +111,19 @@ FastAPI publishes the API's schema at `/openapi.json`.
 
 ## Running the service
 
-The service reads two settings from its environment, and will not start
-without either:
+The service reads its settings from its environment. It will not start
+without the first two:
 
 | Setting | What it is |
 | --- | --- |
 | `TMDB_API_KEY` | the TMDb API key |
 | `TMDB_CACHE_URL` | the cache's database URL: Postgres in a deployment, or a SQLite URL locally. A bare `postgres://` URL is given the psycopg driver. |
+| `LOG_LEVEL` | the level of the service's own logs: `INFO` by default, or `DEBUG`, `WARNING`, `ERROR` |
+
+The service writes its own logs, and httpx's line for each TMDb request, to
+standard error as one JSON object per line, with `severity`, `message` and
+`logger`. Cloud Run reads the severity, so the logs can be filtered by level.
+Uvicorn's own lines are left as uvicorn writes them.
 
 At startup it creates the cache's tables, holding a Postgres advisory lock so
 that instances starting together cannot race, and deletes rows older than the

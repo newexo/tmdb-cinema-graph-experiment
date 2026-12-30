@@ -1,6 +1,6 @@
 [project]
 name = "tmdb_cinema_graph"
-version = "0.2.0"
+version = "0.2.1"
 description = "A TMDb client with a database cache, for building cinema graphs"
 authors = [{ name = "Reuben Brasher", email = "rkbrasher@gmail.com" }]
 license = "MIT"
