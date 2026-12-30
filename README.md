@@ -77,12 +77,19 @@ API:
 | `GET /v1/movies?title=&limit=` | candidate films for a typed title, best first; at most `limit`, from 1 to 20 |
 | `GET /v1/people?name=` | TMDb's best match for a typed name, or nobody |
 | `GET /v1/movies/{id}/cast/match?name=...&name=...` | for each typed name, the film's cast members it means: everyone with the matched name, so that two people of one name can be told apart by ID |
+| `GET /v1/puzzles?difficulty=` | a puzzle of that difficulty (`easy`, `medium` or `hard`): its two ends, a known solution alternating actors and films, and `min_moves` |
 
 People are `{id, name, image_url}` and films are `{id, title, year,
 poster_url, backdrop_url}`, with IDs as strings. Typed titles and names are
 trimmed. Names are matched against a cast exactly, then fuzzily, with
 `rapidfuzz`; never with an AI model. An unknown film is a 404, and a refusal
 from TMDb (429 or 5xx) is a 503.
+
+Puzzles are posed by the Cinema Game's random walk over TMDb, moved here
+unchanged with its popularity thresholds, film filters and difficulty table
+(`tmdb_cinema_graph.service.puzzles`). A walk that gives up after its 15
+attempts is a 503. Its `min_moves` is the walk's length, which can be longer
+than the shortest connection.
 
 FastAPI publishes the API's schema at `/openapi.json`.
 

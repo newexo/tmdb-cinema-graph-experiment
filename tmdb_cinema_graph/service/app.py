@@ -3,7 +3,7 @@
 This module is the only one that imports FastAPI.
 """
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 import httpx
 from fastapi import FastAPI, HTTPException, Path, Query
@@ -13,6 +13,7 @@ from ..tmdb.client import TMDbClient
 from ..tmdb_models import Movie as TMDbMovie
 from ..tmdb_models import Person as TMDbPerson
 from .matching import find_actor_in_cast
+from .puzzles import generate_puzzle
 
 SOURCE = "tmdb"
 
@@ -83,6 +84,27 @@ class Matches(BaseModel):
     matches: list[Match]
 
 
+Difficulty = Literal["easy", "medium", "hard"]
+
+
+class ActorStep(Person):
+    type: Literal["actor"]
+
+
+class MovieStep(Movie):
+    type: Literal["movie"]
+
+
+class Puzzle(BaseModel):
+    """Two people to connect, and one known way to connect them."""
+
+    start: Person
+    end: Person
+    difficulty: Difficulty
+    min_moves: int
+    known_solution: list[ActorStep | MovieStep]
+
+
 def _person(person: TMDbPerson) -> Person:
     return Person(id=str(person.id), name=person.name, image_url=person.profile_url)
 
@@ -94,6 +116,23 @@ def _movie(movie: TMDbMovie) -> Movie:
         year=movie.year,
         poster_url=movie.poster_url,
         backdrop_url=movie.backdrop_url,
+    )
+
+
+def _actor(step: dict) -> Person:
+    return Person(id=step["id"], name=step["name"], image_url=step["profile_url"])
+
+
+def _step(step: dict) -> ActorStep | MovieStep:
+    if step["type"] == "actor":
+        return ActorStep(type="actor", **_actor(step).model_dump())
+    return MovieStep(
+        type="movie",
+        id=step["id"],
+        title=step["title"],
+        year=step["year"],
+        poster_url=step["poster_url"],
+        backdrop_url=step["backdrop_url"],
     )
 
 
@@ -178,5 +217,25 @@ def create_app(*, client: TMDbClient) -> FastAPI:
             )
             matches.append(Match(name=typed, people=people))
         return Matches(matches=matches)
+
+    @app.get("/v1/puzzles")
+    async def puzzles(difficulty: Difficulty) -> Puzzle:
+        """A puzzle of ``difficulty``, posed by a random walk over TMDb."""
+        try:
+            walked = await generate_puzzle(client, difficulty)
+        except httpx.HTTPStatusError as error:
+            raise _unavailable(error) from error
+        except RuntimeError as error:
+            # The walk gives up after 15 attempts.
+            raise HTTPException(
+                503, detail=f"Could not make a {difficulty} puzzle"
+            ) from error
+        return Puzzle(
+            start=_actor(walked["start_actor"]),
+            end=_actor(walked["end_actor"]),
+            difficulty=walked["difficulty"],
+            min_moves=walked["min_moves"],
+            known_solution=[_step(step) for step in walked["known_solution"]],
+        )
 
     return app
