@@ -18,7 +18,10 @@ dependencies = [
 [project.optional-dependencies]
 # The data-source service (cinema-game ADR 0011), in tmdb_cinema_graph.service.
 # The client and cache need none of it. Same FastAPI range as cinema_game.
-service = ["fastapi>=0.135.2,<0.136.0"]
+service = [
+    "fastapi>=0.135.2,<0.136.0",
+    "rapidfuzz>=3.12.0,<4.0.0",
+]
 
 [tool.poetry]
 packages = [{ include = "tmdb_cinema_graph" }]

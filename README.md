@@ -66,13 +66,23 @@ and cache need none of it:
 pip install "tmdb_cinema_graph[service]"
 ```
 
-`create_app()` in `tmdb_cinema_graph.service.app` builds the FastAPI
-application. Version 1 of its API:
+`create_app(client=...)` in `tmdb_cinema_graph.service.app` builds the FastAPI
+application, answering from a TMDb client, cached or not. Version 1 of its
+API:
 
 | Endpoint | Answers |
 | --- | --- |
 | `GET /v1/health` | `{"status": "ok"}` |
 | `GET /v1/about` | the source (`"tmdb"`), whether its data may be used with AI (`false`, under TMDb's terms), and the attribution TMDb requires |
+| `GET /v1/movies?title=&limit=` | candidate films for a typed title, best first; at most `limit`, from 1 to 20 |
+| `GET /v1/people?name=` | TMDb's best match for a typed name, or nobody |
+| `GET /v1/movies/{id}/cast/match?name=...&name=...` | for each typed name, the film's cast members it means: everyone with the matched name, so that two people of one name can be told apart by ID |
+
+People are `{id, name, image_url}` and films are `{id, title, year,
+poster_url, backdrop_url}`, with IDs as strings. Typed titles and names are
+trimmed. Names are matched against a cast exactly, then fuzzily, with
+`rapidfuzz`; never with an AI model. An unknown film is a 404, and a refusal
+from TMDb (429 or 5xx) is a 503.
 
 FastAPI publishes the API's schema at `/openapi.json`.
 
