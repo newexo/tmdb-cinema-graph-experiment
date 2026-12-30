@@ -49,6 +49,9 @@ class TestTableCreation:
             "release_date",
             "poster_path",
             "popularity",
+            "original_language",
+            "vote_average",
+            "vote_count",
             "fetched_at",
             "cast_fetched_at",
         }
