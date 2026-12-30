@@ -26,13 +26,24 @@ TMDb's API takes the key as a URL parameter. The client hides it, as
 
 ## Cache behaviour
 
-Movie casts are essentially immutable once fetched. Actor filmographies grow
-over time. The cache records when each movie's cast and each person's
-filmography was last fetched in full, and both `get_movie_cast` and
-`get_person_movies` accept a `trust_cache` parameter:
+`CachedTMDbClient` answers `get_person_movies` and `get_movie_cast` from its
+cache (cinema-game ADR 0012):
 
-- `get_movie_cast(movie_id, trust_cache=True)` -- trusts cache by default
-- `get_person_movies(person_id, trust_cache=False)` -- hits API by default
+- **One request per miss.** A filmography is fetched with its person, and a
+  cast with its movie, in a single request (`append_to_response`), and cached
+  in full: `limit` applies only to what is returned.
+- **What is kept.** A movie keeps its title, release date, poster, popularity,
+  original language and votes; a person their name, profile image and
+  popularity; a credit its character and billing order. A cached cast comes
+  back in billing order.
+- **What is never kept.** Adult, softcore, documentary and TV films are not
+  cached, and are left out of filmographies. The cast of such a film is
+  returned, but not cached.
+- **Trusted by default.** Both methods answer from the cache within
+  `max_age`. Pass `trust_cache=False` to fetch from TMDb regardless.
+- **An old cache is refused.** If the tables were made by an older version,
+  the client raises `StaleCacheSchema` and changes nothing. Drop the tables,
+  or use a new database.
 
 ## Cache expiry
 

@@ -92,6 +92,21 @@ class TMDbClient:
         credits.cast.sort(key=lambda m: m.popularity, reverse=True)
         return credits.cast[:limit]
 
+    async def get_person_with_movies(
+        self, person_id: int
+    ) -> tuple[Person, list[MovieCreditRole]]:
+        """A person and every movie they acted in, most popular first.
+
+        One request: the person's details with their filmography appended.
+        """
+        data = await self._get(
+            f"/person/{person_id}", {"append_to_response": "movie_credits"}
+        )
+        # An appended object need not repeat the person's id.
+        credits = PersonMovieCredits(**{**data["movie_credits"], "id": person_id})
+        credits.cast.sort(key=lambda m: m.popularity, reverse=True)
+        return Person(**data), credits.cast
+
     async def search_movie(self, title: str) -> Movie | None:
         """The best match for ``title``, or None if TMDb finds nothing."""
         results = await self.search_movies(title)
@@ -106,6 +121,18 @@ class TMDbClient:
         """A movie's cast, in billing order."""
         credits = await self.get_movie_credits(movie_id)
         return credits.cast
+
+    async def get_movie_with_cast(
+        self, movie_id: int
+    ) -> tuple[Movie, list[CastMember]]:
+        """A movie and its cast, in billing order.
+
+        One request: the movie's details with its credits appended.
+        """
+        data = await self._get(f"/movie/{movie_id}", {"append_to_response": "credits"})
+        # An appended object need not repeat the movie's id.
+        credits = MovieCredits(**{**data["credits"], "id": movie_id})
+        return Movie(**data), credits.cast
 
     async def get_movie_credits(self, movie_id: int) -> MovieCredits:
         """A movie's cast and crew."""

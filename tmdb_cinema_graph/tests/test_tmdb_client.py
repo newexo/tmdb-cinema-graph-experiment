@@ -463,6 +463,72 @@ class TestTMDbConfig:
         assert config.timeout == 5.0
 
 
+class TestPersonWithMovies:
+    """One request for a person and their whole filmography (ADR 0012)."""
+
+    async def test_asks_for_the_person_with_their_filmography(self, client):
+        response = {
+            **person_payload(id=287),
+            # An appended object need not carry the person's id.
+            "movie_credits": {
+                "cast": [
+                    movie_payload(id=1, title="Less", popularity=2.0),
+                    movie_payload(id=2, title="More", popularity=50.0),
+                ],
+                "crew": [],
+            },
+        }
+        with patch.object(
+            client, "_get", new_callable=AsyncMock, return_value=response
+        ) as get:
+            person, movies = await client.get_person_with_movies(287)
+
+        get.assert_awaited_once_with(
+            "/person/287", {"append_to_response": "movie_credits"}
+        )
+        assert (person.id, person.name) == (287, "Brad Pitt")
+        assert [m.title for m in movies] == ["More", "Less"]
+
+    async def test_returns_the_whole_filmography(self, client):
+        response = {
+            **person_payload(id=287),
+            "movie_credits": {
+                "cast": [movie_payload(id=i, title=f"F{i}") for i in range(30)],
+                "crew": [],
+            },
+        }
+        with patch.object(
+            client, "_get", new_callable=AsyncMock, return_value=response
+        ):
+            _, movies = await client.get_person_with_movies(287)
+
+        assert len(movies) == 30
+
+
+class TestMovieWithCast:
+    """One request for a film and its cast (ADR 0012)."""
+
+    async def test_asks_for_the_film_with_its_cast(self, client):
+        response = {
+            **movie_payload(id=550),
+            "credits": {
+                "cast": [
+                    person_payload(id=2, name="Second", order=1),
+                    person_payload(id=1, name="First", order=0),
+                ],
+                "crew": [],
+            },
+        }
+        with patch.object(
+            client, "_get", new_callable=AsyncMock, return_value=response
+        ) as get:
+            movie, cast = await client.get_movie_with_cast(550)
+
+        get.assert_awaited_once_with("/movie/550", {"append_to_response": "credits"})
+        assert (movie.id, movie.title, movie.vote_count) == (550, "Fight Club", 25000)
+        assert [c.name for c in cast] == ["Second", "First"]
+
+
 class TestTheKeyStaysOutOfLogsAndErrors:
     """TMDb's v3 API takes the key in the URL, which httpx logs and puts in
     its errors. Neither may show it."""
