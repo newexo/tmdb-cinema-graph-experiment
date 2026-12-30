@@ -126,7 +126,9 @@ class Person(BaseModel):
     adult: bool = False
     gender: int = 0
     id: int
-    known_for_department: str = "Acting"
+    # TMDb sometimes sends null, which is kept as given (GEN-443). "Acting"
+    # is the default only when the field is absent.
+    known_for_department: str | None = "Acting"
     name: str
     original_name: str = ""
     popularity: float = 0.0
