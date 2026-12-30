@@ -3,8 +3,16 @@
 This module is the only one that imports FastAPI.
 """
 
-from fastapi import FastAPI
+from typing import Annotated
+
+import httpx
+from fastapi import FastAPI, HTTPException, Path, Query
 from pydantic import BaseModel
+
+from ..tmdb.client import TMDbClient
+from ..tmdb_models import Movie as TMDbMovie
+from ..tmdb_models import Person as TMDbPerson
+from .matching import find_actor_in_cast
 
 SOURCE = "tmdb"
 
@@ -16,6 +24,9 @@ ATTRIBUTION_NOTICE = (
     "or otherwise approved by TMDB."
 )
 LOGOS_URL = "https://www.themoviedb.org/about/logos-attribution"
+
+# TMDb's search answers with one page of up to 20 results.
+MAX_MOVIES = 20
 
 
 class Health(BaseModel):
@@ -38,7 +49,67 @@ class About(BaseModel):
     attribution: Attribution
 
 
-def create_app() -> FastAPI:
+class Person(BaseModel):
+    id: str
+    name: str
+    image_url: str | None
+
+
+class Movie(BaseModel):
+    id: str
+    title: str
+    year: str | None
+    poster_url: str | None
+    backdrop_url: str | None
+
+
+class Movies(BaseModel):
+    movies: list[Movie]
+
+
+class People(BaseModel):
+    people: list[Person]
+
+
+class Match(BaseModel):
+    """The cast members a typed name means: everyone with the matched name, so
+    that the game can tell two people of one name apart by ID."""
+
+    name: str
+    people: list[Person]
+
+
+class Matches(BaseModel):
+    matches: list[Match]
+
+
+def _person(person: TMDbPerson) -> Person:
+    return Person(id=str(person.id), name=person.name, image_url=person.profile_url)
+
+
+def _movie(movie: TMDbMovie) -> Movie:
+    return Movie(
+        id=str(movie.id),
+        title=movie.title,
+        year=movie.year,
+        poster_url=movie.poster_url,
+        backdrop_url=movie.backdrop_url,
+    )
+
+
+def _unavailable(error: httpx.HTTPStatusError) -> HTTPException:
+    """A refusal from TMDb (429 or 5xx) is the service being unavailable.
+
+    Any other error is not TMDb refusing, so it is raised again.
+    """
+    status = error.response.status_code
+    if status == 429 or status >= 500:
+        return HTTPException(503, detail=f"TMDb answered {status}")
+    raise error
+
+
+def create_app(*, client: TMDbClient) -> FastAPI:
+    """The service, answering from ``client``, which may be a cached client."""
     app = FastAPI(title="TMDb data source", version="1")
 
     @app.get("/v1/health")
@@ -56,5 +127,56 @@ def create_app() -> FastAPI:
                 name="TMDB", notice=ATTRIBUTION_NOTICE, logos_url=LOGOS_URL
             ),
         )
+
+    @app.get("/v1/movies")
+    async def movies(
+        title: str,
+        limit: Annotated[int, Query(ge=1, le=MAX_MOVIES)] = MAX_MOVIES,
+    ) -> Movies:
+        """Candidate films for a typed title, best first."""
+        title = title.strip()
+        if not title:
+            return Movies(movies=[])
+        try:
+            found = await client.search_movies(title)
+        except httpx.HTTPStatusError as error:
+            raise _unavailable(error) from error
+        return Movies(movies=[_movie(m) for m in found[:limit]])
+
+    @app.get("/v1/people")
+    async def people(name: str) -> People:
+        """TMDb's best match for a typed name: TMDb's search gives no more."""
+        name = name.strip()
+        if not name:
+            return People(people=[])
+        try:
+            person = await client.search_person(name)
+        except httpx.HTTPStatusError as error:
+            raise _unavailable(error) from error
+        return People(people=[] if person is None else [_person(person)])
+
+    @app.get("/v1/movies/{movie_id}/cast/match")
+    async def match(
+        movie_id: Annotated[int, Path()],
+        name: Annotated[list[str], Query()],
+    ) -> Matches:
+        """For each typed name, the cast members it means, if anyone."""
+        try:
+            cast = await client.get_movie_cast(movie_id)
+        except httpx.HTTPStatusError as error:
+            if error.response.status_code == 404:
+                raise HTTPException(404, detail="No such film") from error
+            raise _unavailable(error) from error
+        names = [member.name for member in cast]
+        matches = []
+        for typed in name:
+            found = find_actor_in_cast(typed, names)
+            people = (
+                []
+                if found is None
+                else [_person(m) for m in cast if m.name == found.matched_name]
+            )
+            matches.append(Match(name=typed, people=people))
+        return Matches(matches=matches)
 
     return app
