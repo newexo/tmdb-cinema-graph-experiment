@@ -20,6 +20,10 @@ previously part of [Art Graph](https://github.com/newexo/artist-graph).
 See [docs/tmdb_fields.md](docs/tmdb_fields.md) for field descriptions and
 typical value ranges.
 
+TMDb's API takes the key as a URL parameter. The client hides it, as
+`api_key=REDACTED`, in httpx's request log and in the message of every
+`httpx.HTTPStatusError` it raises, so logging can be turned up safely.
+
 ## Cache behaviour
 
 Movie casts are essentially immutable once fetched. Actor filmographies grow

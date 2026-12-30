@@ -461,3 +461,50 @@ class TestTMDbConfig:
         assert config.image_base == "https://img.example"
         assert config.backdrop_base == "https://bg.example"
         assert config.timeout == 5.0
+
+
+class TestTheKeyStaysOutOfLogsAndErrors:
+    """TMDb's v3 API takes the key in the URL, which httpx logs and puts in
+    its errors. Neither may show it."""
+
+    SECRET = "s3cret-key-value"
+
+    @pytest.fixture
+    def tmdb(self, monkeypatch):
+        import httpx
+
+        def answer(request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/missing"):
+                return httpx.Response(404, json={"status_code": 34})
+            return httpx.Response(200, json={"results": []})
+
+        real = httpx.AsyncClient
+        monkeypatch.setattr(
+            httpx,
+            "AsyncClient",
+            lambda: real(transport=httpx.MockTransport(answer)),
+        )
+        return TMDbClient(TMDbConfig(api_key=self.SECRET))
+
+    async def test_a_logged_request_shows_no_key(self, tmdb, caplog):
+        import logging
+
+        with caplog.at_level(logging.INFO, logger="httpx"):
+            await tmdb._get("/search/movie", {"query": "Heat"})
+
+        assert "HTTP Request" in caplog.text
+        assert "api_key=REDACTED" in caplog.text
+        assert self.SECRET not in caplog.text
+
+    async def test_an_error_shows_no_key(self, tmdb):
+        import traceback
+
+        import httpx
+
+        with pytest.raises(httpx.HTTPStatusError) as raised:
+            await tmdb._get("/missing")
+
+        assert raised.value.response.status_code == 404
+        printed = "".join(traceback.format_exception(raised.value))
+        assert "404" in printed
+        assert self.SECRET not in printed
