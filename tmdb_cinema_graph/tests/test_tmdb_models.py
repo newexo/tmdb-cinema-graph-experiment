@@ -8,6 +8,7 @@ from ..tmdb_models import (
     BelongsToCollection,
     Genre,
     Movie,
+    MovieCredits,
     MovieSearchResults,
     Person,
     PersonSearchResults,
@@ -575,3 +576,34 @@ class TestPersonDefaults:
         assert len(person.known_for) == 2
         assert person.known_for[0].title == "X-Men: First Class"
         assert person.known_for[1].title == "The Following"
+
+
+class TestNullDepartment:
+    """TMDb can send ``"known_for_department": null`` (GEN-443). It is kept as
+    TMDb gives it, and the rest of the response is still read."""
+
+    def test_a_person_with_a_null_department(self):
+        person = Person(id=1, name="Someone", known_for_department=None)
+
+        assert person.known_for_department is None
+
+    def test_a_film_whose_crew_has_a_null_department(self):
+        credits = MovieCredits(
+            id=1422,
+            cast=[{"id": 1892, "name": "Matt Damon", "known_for_department": "Acting"}],
+            crew=[
+                {"id": 7, "name": "A Crew Member", "known_for_department": None},
+            ],
+        )
+
+        assert credits.cast[0].name == "Matt Damon"
+        assert credits.crew[0].known_for_department is None
+
+    def test_a_film_whose_cast_has_a_null_department(self):
+        credits = MovieCredits(
+            id=1422,
+            cast=[{"id": 1892, "name": "Matt Damon", "known_for_department": None}],
+            crew=[],
+        )
+
+        assert credits.cast[0].known_for_department is None
