@@ -51,7 +51,7 @@ jobs:
     # --only main,dev is explicit so that adding an optional group later cannot
     # silently start installing it in CI.
     - name: Install dependencies
-      run: poetry install --only main,dev
+      run: poetry install --only main,dev --extras service
 
     - name: Check formatting
       run: make format-check
@@ -112,7 +112,7 @@ jobs:
         virtualenvs-in-project: true
 
     - name: Install dependencies
-      run: poetry install --only main,dev
+      run: poetry install --only main,dev --extras service
 
     - name: Run tests against Postgres
       run: >-
