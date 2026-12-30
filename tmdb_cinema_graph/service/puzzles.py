@@ -8,13 +8,35 @@ popularity and movie fields. Moved unchanged from cinema_game, with its
 difficulty table, when TMDb became a service (cinema-game ADR 0011). Since
 then it never uses a film TMDb flags as adult or softcore (ADR 0012). A
 graph-based puzzle maker replaces it (GEN-441).
+
+Where the walk relaxes its own rules, it records a fallback, so that puzzles
+which broke them can be counted without anyone reading them (GEN-441):
+
+- ``start_below_floor``: nobody on the popular-people page reached the
+  popularity floor, so anyone on it was taken;
+- ``step_unfiltered``: no film at a step passed the movie filter, so the whole
+  filmography was used;
+- ``end_below_floor``: nobody in the last film's cast reached the floor, so
+  the most popular was taken.
 """
 
 import asyncio
+import logging
 import random
+from typing import TypedDict
 
 from ..filters import MovieFilter, is_adult
 from ..tmdb.client import TMDbClient
+
+logger = logging.getLogger(__name__)
+
+
+class Fallback(TypedDict):
+    """A place the walk relaxed its rules, and the hop where it did."""
+
+    kind: str
+    hop: int
+
 
 # Hops = number of actor→movie→actor steps.
 # Easy: exactly 2 hops (no movie may repeat).
@@ -106,7 +128,12 @@ async def _has_short_path(
     return False
 
 
-async def _pick_popular_actor(tmdb: TMDbClient, min_popularity: float):
+async def _pick_popular_actor(
+    tmdb: TMDbClient,
+    min_popularity: float,
+    *,
+    fallbacks: list[Fallback] | None = None,
+):
     """Pick a random actor from TMDb's popular people list above a popularity
     threshold."""
     page = random.randint(1, 5)
@@ -114,6 +141,8 @@ async def _pick_popular_actor(tmdb: TMDbClient, min_popularity: float):
     eligible = [p for p in people if p.popularity >= min_popularity]
     if not eligible:
         eligible = people
+        if fallbacks is not None:
+            fallbacks.append({"kind": "start_below_floor", "hop": 0})
     return random.choice(eligible)
 
 
@@ -124,6 +153,8 @@ async def _random_walk(
     min_popularity: float,
     no_repeat_movies: bool = False,
     movie_filter: MovieFilter | None = None,
+    *,
+    fallbacks: list[Fallback] | None = None,
 ) -> list[dict] | None:
     """
     Build a path of length `hops` via random walk:
@@ -154,6 +185,8 @@ async def _random_walk(
         movies = [m for m in movies if not is_adult(m)]
         if movie_filter:
             filtered = [m for m in movies if movie_filter.accepts(m)]
+            if not filtered and movies and fallbacks is not None:
+                fallbacks.append({"kind": "step_unfiltered", "hop": hop})
             movies = filtered or movies
 
         # Exclude already-used movies when required
@@ -199,6 +232,8 @@ async def _random_walk(
                 next_actor = random.choice(eligible)
             elif scored:
                 next_actor = max(scored, key=lambda x: x[1])[0]
+                if fallbacks is not None:
+                    fallbacks.append({"kind": "end_below_floor", "hop": hop})
             else:
                 return None
         else:
@@ -221,7 +256,9 @@ async def _random_walk(
 async def generate_puzzle(tmdb: TMDbClient, difficulty: str = "medium") -> dict:
     """
     Generate a puzzle for the given difficulty tier.
-    Returns: start_actor, end_actor, difficulty, min_moves, known_solution.
+    Returns: start_actor, end_actor, difficulty, min_moves, known_solution, and
+    the fallbacks of the walk that made it, each also logged as a warning with
+    no names or titles.
 
     Hop counts:
       easy:   exactly 2 hops, no movie repeated
@@ -239,7 +276,8 @@ async def generate_puzzle(tmdb: TMDbClient, difficulty: str = "medium") -> dict:
     shortcut_threshold = 1
 
     for _ in range(15):
-        start_actor = await _pick_popular_actor(tmdb, min_pop)
+        fallbacks: list[Fallback] = []
+        start_actor = await _pick_popular_actor(tmdb, min_pop, fallbacks=fallbacks)
         path = await _random_walk(
             tmdb,
             start_actor,
@@ -247,6 +285,7 @@ async def generate_puzzle(tmdb: TMDbClient, difficulty: str = "medium") -> dict:
             min_pop,
             no_repeat_movies=no_repeat,
             movie_filter=movie_filter,
+            fallbacks=fallbacks,
         )
         if not path or len(path) < 3:
             continue
@@ -260,6 +299,13 @@ async def generate_puzzle(tmdb: TMDbClient, difficulty: str = "medium") -> dict:
             f"Failed to generate a valid {difficulty} puzzle after 15 attempts."
         )
 
+    for fallback in fallbacks:
+        logger.warning(
+            "Puzzle walk fell back: %s at hop %d (%s)",
+            fallback["kind"],
+            fallback["hop"],
+            difficulty,
+        )
     start = path[0]
     end = path[-1]
 
@@ -277,4 +323,5 @@ async def generate_puzzle(tmdb: TMDbClient, difficulty: str = "medium") -> dict:
         "difficulty": difficulty,
         "min_moves": hops,
         "known_solution": path,
+        "fallbacks": fallbacks,
     }

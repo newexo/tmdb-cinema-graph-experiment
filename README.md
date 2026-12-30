@@ -107,6 +107,22 @@ that TMDb flags as adult or softcore. A walk that gives up after its 15
 attempts is a 503. Its `min_moves` is the walk's length, which can be longer
 than the shortest connection.
 
+Where the walk relaxes its own rules, it records a fallback: a start actor
+below the popularity floor, a step taken from a filmography no film of which
+passed the filter, or an end actor below the floor. A puzzle carries its walk's
+fallbacks under `fallbacks`, which the API does not return, and the service
+logs each as a warning naming its kind, hop and difficulty but no person or
+film.
+
+`tmdb_cinema_graph.service.puzzle_checks` checks a finished puzzle for failures
+the filters miss: films in a language or with fewer votes than the difficulty
+allows, credits as oneself (galas, award shows, specials), titles starting with
+a cast member's name, people below the popularity floor or with no film in an
+allowed language, and structural faults. `gather_facts` reads what the checks
+need through the cached client, from the casts and filmographies the walk
+fetched, and `check_puzzle` returns the flags by their place in the solution,
+never by name. They are for counting failed puzzles in a sample (GEN-441).
+
 FastAPI publishes the API's schema at `/openapi.json`.
 
 ## Running the service
