@@ -109,6 +109,45 @@ than the shortest connection.
 
 FastAPI publishes the API's schema at `/openapi.json`.
 
+## Running the service
+
+The service reads two settings from its environment, and will not start
+without either:
+
+| Setting | What it is |
+| --- | --- |
+| `TMDB_API_KEY` | the TMDb API key |
+| `TMDB_CACHE_URL` | the cache's database URL: Postgres in a deployment, or a SQLite URL locally. A bare `postgres://` URL is given the psycopg driver. |
+
+At startup it creates the cache's tables, holding a Postgres advisory lock so
+that instances starting together cannot race, and deletes rows older than the
+cache's 90 days. A cache made by an older version stops it with
+`StaleCacheSchema` (see "Cache behaviour").
+
+Locally, after `poetry install --extras service`:
+
+```bash
+TMDB_API_KEY=... TMDB_CACHE_URL=sqlite:///tmdb_cache.db \
+  uvicorn --factory tmdb_cinema_graph.service.main:app_from_environment
+```
+
+The `Dockerfile` builds an image that runs the same command as a non-root
+user, listening on `$PORT` (8080 by default, as Cloud Run sets it):
+
+```bash
+docker build -t tmdb-cinema-graph-service .
+docker run -p 8080:8080 -e TMDB_API_KEY=... -e TMDB_CACHE_URL=... \
+  tmdb-cinema-graph-service
+```
+
+A deployment gives the service:
+
+- **its own database,** which no other version of the cache shares;
+- **the key as a secret,** never in the image or its settings in plain text.
+  The client hides it in httpx's request log and in TMDb errors (see "The
+  client"), so logging can be turned up safely;
+- **no public access.** Only the game calls it, under its own identity.
+
 ## Moving from Art Graph
 
 Art Graph shipped this client as `art_graph.cinema_data_providers` up to
