@@ -325,6 +325,7 @@ class TestRandomWalk:
         assert movie_step["title"] == "Cool Movie"
         assert movie_step["year"] == "2023"
         assert movie_step["id"] == "100"
+        assert "backdrop_url" not in movie_step
 
 
 # --- generate_puzzle ---

@@ -173,7 +173,6 @@ async def _random_walk(
                 "id": str(movie.id),
                 "year": movie.year,
                 "poster_url": movie.poster_url,
-                "backdrop_url": movie.backdrop_url,
             }
         )
 
