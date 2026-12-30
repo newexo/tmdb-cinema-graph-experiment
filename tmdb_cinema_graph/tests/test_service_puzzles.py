@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from tmdb_cinema_graph.filters import MovieFilter
 from tmdb_cinema_graph.service.puzzles import (
     DIFFICULTY_HOPS,
     MIN_ACTOR_POPULARITY,
@@ -171,6 +172,49 @@ class TestRandomWalk:
         assert path[1]["title"] == "The Movie"
         assert path[2]["type"] == "actor"
         assert path[2]["name"] == "End"
+
+    async def test_never_chooses_an_adult_or_softcore_film(self):
+        """Puzzles exclude them (ADR 0012), even when the filter rejects every
+        film and the walk falls back to the unfiltered filmography."""
+        start = make_person(id=1, name="Start")
+        adult = MovieCreditRole(id=100, title="Adult", popularity=90.0, adult=True)
+        softcore = MovieCreditRole(
+            id=101, title="Softcore", popularity=80.0, softcore=True
+        )
+        plain = MovieCreditRole(id=102, title="Plain", popularity=1.0)
+        tmdb = make_tmdb(
+            get_person_movies=lambda pid, limit=20: [adult, softcore, plain],
+            get_movie_cast=lambda mid: [make_cast(id=2, name="End")],
+            get_person_details=lambda pid: make_person(id=2, popularity=10.0),
+        )
+        rejects_all = MovieFilter(min_vote_count=10**9)
+
+        with patch("tmdb_cinema_graph.service.puzzles.random") as mock_random:
+            mock_random.choice.side_effect = lambda x: x[0]
+            path = await _random_walk(
+                tmdb, start, hops=1, min_popularity=5.0, movie_filter=rejects_all
+            )
+
+        assert path is not None
+        assert path[1]["title"] == "Plain"
+
+    async def test_dead_ends_when_every_film_is_adult_or_softcore(self):
+        start = make_person(id=1, name="Start")
+        films = [
+            MovieCreditRole(id=100, title="Adult", adult=True),
+            MovieCreditRole(id=101, title="Softcore", softcore=True),
+        ]
+        tmdb = make_tmdb(
+            get_person_movies=lambda pid, limit=20: films,
+            get_movie_cast=lambda mid: [make_cast(id=2, name="End")],
+            get_person_details=lambda pid: make_person(id=2, popularity=10.0),
+        )
+
+        with patch("tmdb_cinema_graph.service.puzzles.random") as mock_random:
+            mock_random.choice.side_effect = lambda x: x[0]
+            path = await _random_walk(tmdb, start, hops=1, min_popularity=5.0)
+
+        assert path is None
 
     async def test_returns_none_when_no_movies(self):
         start = make_person(id=1, name="Start")

@@ -56,6 +56,7 @@ class Movie(BaseModel):
 
     adult: bool = False
     backdrop_path: str | None = None
+    softcore: bool = False
     genre_ids: list[int] | None = Field(default_factory=list)
     id: int
     original_language: str = "en"
