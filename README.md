@@ -86,8 +86,9 @@ trimmed. Names are matched against a cast exactly, then fuzzily, with
 from TMDb (429 or 5xx) is a 503.
 
 Puzzles are posed by the Cinema Game's random walk over TMDb, moved here
-unchanged with its popularity thresholds, film filters and difficulty table
-(`tmdb_cinema_graph.service.puzzles`). A walk that gives up after its 15
+with its popularity thresholds, film filters and difficulty table
+(`tmdb_cinema_graph.service.puzzles`). Since the move, it never uses a film
+that TMDb flags as adult or softcore. A walk that gives up after its 15
 attempts is a 503. Its `min_moves` is the walk's length, which can be longer
 than the shortest connection.
 
