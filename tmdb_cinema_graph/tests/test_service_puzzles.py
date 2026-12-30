@@ -496,3 +496,142 @@ class TestDifficultyHops:
     def test_difficulty_ordering(self):
         assert DIFFICULTY_HOPS["easy"][1] < DIFFICULTY_HOPS["medium"][1]
         assert DIFFICULTY_HOPS["medium"][1] < DIFFICULTY_HOPS["hard"][1]
+
+
+# --- fallbacks: where the walk relaxes its own rules (GEN-441) ---
+
+
+class TestFallbacksAreReported:
+    """The walk records each place it falls back, so that failed puzzles can be
+    counted without anyone reading them."""
+
+    async def test_a_start_actor_below_the_floor(self):
+        tmdb = make_tmdb(get_popular_people=[make_person(id=1, popularity=1.0)])
+        fallbacks: list = []
+        with patch("tmdb_cinema_graph.service.puzzles.random") as mock_random:
+            mock_random.randint.return_value = 1
+            mock_random.choice.side_effect = lambda x: x[0]
+            await _pick_popular_actor(tmdb, min_popularity=50.0, fallbacks=fallbacks)
+
+        assert fallbacks == [{"kind": "start_below_floor", "hop": 0}]
+
+    async def test_no_fallback_for_a_start_actor_above_the_floor(self):
+        tmdb = make_tmdb(get_popular_people=[make_person(id=1, popularity=20.0)])
+        fallbacks: list = []
+        with patch("tmdb_cinema_graph.service.puzzles.random") as mock_random:
+            mock_random.randint.return_value = 1
+            mock_random.choice.side_effect = lambda x: x[0]
+            await _pick_popular_actor(tmdb, min_popularity=10.0, fallbacks=fallbacks)
+
+        assert fallbacks == []
+
+    async def test_a_step_taken_from_the_unfiltered_filmography(self):
+        tmdb = make_tmdb(
+            get_person_movies=lambda pid, limit=20: [make_movie(id=100)],
+            get_movie_cast=lambda mid: [make_cast(id=2)],
+            get_person_details=lambda pid: make_person(id=2, popularity=20.0),
+        )
+        rejects_all = MovieFilter(min_vote_count=10_000)
+        fallbacks: list = []
+        path = await _random_walk(
+            tmdb,
+            make_person(id=1),
+            hops=1,
+            min_popularity=5.0,
+            movie_filter=rejects_all,
+            fallbacks=fallbacks,
+        )
+
+        assert path is not None
+        assert fallbacks == [{"kind": "step_unfiltered", "hop": 0}]
+
+    async def test_no_fallback_when_the_filter_passes_a_film(self):
+        film = MovieCreditRole(id=100, title="F", vote_count=500)
+        tmdb = make_tmdb(
+            get_person_movies=lambda pid, limit=20: [film],
+            get_movie_cast=lambda mid: [make_cast(id=2)],
+            get_person_details=lambda pid: make_person(id=2, popularity=20.0),
+        )
+        fallbacks: list = []
+        await _random_walk(
+            tmdb,
+            make_person(id=1),
+            hops=1,
+            min_popularity=5.0,
+            movie_filter=MovieFilter(min_vote_count=100),
+            fallbacks=fallbacks,
+        )
+
+        assert fallbacks == []
+
+    async def test_an_end_actor_below_the_floor(self):
+        tmdb = make_tmdb(
+            get_person_movies=lambda pid, limit=20: [make_movie(id=100)],
+            get_movie_cast=lambda mid: [make_cast(id=2)],
+            get_person_details=lambda pid: make_person(id=2, popularity=1.0),
+        )
+        fallbacks: list = []
+        with patch("tmdb_cinema_graph.service.puzzles.random") as mock_random:
+            mock_random.choice.side_effect = lambda x: x[0]
+            await _random_walk(
+                tmdb,
+                make_person(id=1),
+                hops=1,
+                min_popularity=50.0,
+                fallbacks=fallbacks,
+            )
+
+        assert fallbacks == [{"kind": "end_below_floor", "hop": 0}]
+
+    async def test_a_puzzle_carries_only_its_own_walks_fallbacks(self, caplog):
+        """A rejected attempt's fallbacks are not the puzzle's."""
+        tmdb = make_tmdb(
+            get_popular_people=lambda page: (
+                [make_person(id=1, popularity=1.0)]
+                if not tmdb.get_popular_people.await_count - 1
+                else [make_person(id=1, popularity=20.0)]
+            ),
+            get_person_movies=lambda pid, limit=20: [
+                # Passes medium's filter, so no step falls back.
+                MovieCreditRole(
+                    id=100, title="F", vote_count=500, vote_average=7.0, popularity=10
+                )
+            ],
+            get_movie_cast=lambda mid: [make_cast(id=2, name="Somebody")],
+            get_person_details=lambda pid: make_person(id=2, popularity=20.0),
+        )
+        with patch("tmdb_cinema_graph.service.puzzles.random") as mock_random:
+            mock_random.randint.return_value = 1
+            mock_random.choice.side_effect = lambda x: x[0]
+            with patch(
+                "tmdb_cinema_graph.service.puzzles._has_short_path",
+                new_callable=AsyncMock,
+                side_effect=[True, False],
+            ):
+                result = await generate_puzzle(tmdb, "medium")
+
+        assert result["fallbacks"] == []
+
+    async def test_each_fallback_is_logged_without_names(self, caplog):
+        tmdb = make_tmdb(
+            get_popular_people=[make_person(id=1, name="Start Name", popularity=1.0)],
+            get_person_movies=lambda pid, limit=20: [make_movie(id=100, title="T")],
+            get_movie_cast=lambda mid: [make_cast(id=2, name="End Name")],
+            get_person_details=lambda pid: make_person(id=2, popularity=20.0),
+        )
+        with patch("tmdb_cinema_graph.service.puzzles.random") as mock_random:
+            mock_random.randint.return_value = 1
+            mock_random.choice.side_effect = lambda x: x[0]
+            with patch(
+                "tmdb_cinema_graph.service.puzzles._has_short_path",
+                new_callable=AsyncMock,
+                return_value=False,
+            ):
+                with caplog.at_level("WARNING", logger="tmdb_cinema_graph"):
+                    result = await generate_puzzle(tmdb, "medium")
+
+        assert {"kind": "start_below_floor", "hop": 0} in result["fallbacks"]
+        warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+        assert len(warnings) == len(result["fallbacks"])
+        assert any("start_below_floor" in w and "medium" in w for w in warnings)
+        assert not any("Start Name" in w or "End Name" in w for w in warnings)
