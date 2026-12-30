@@ -118,6 +118,7 @@ def test_the_api_is_described_by_its_openapi_schema():
         "/v1/movies",
         "/v1/people",
         "/v1/movies/{movie_id}/cast/match",
+        "/v1/puzzles",
     }
 
 
@@ -303,5 +304,109 @@ def test_matching_needs_a_name():
 
 def test_a_tmdb_refusal_while_matching_is_reported_as_unavailable():
     response = _match(FakeClient(error=503), "1422", "Matt Damon")
+
+    assert response.status_code == 503
+
+
+# -- puzzles -------------------------------------------------------------------
+
+WALKED = {
+    "start_actor": {"name": "Matt Damon", "id": "1892", "profile_url": "/m.jpg"},
+    "end_actor": {"name": "Jack Nicholson", "id": "514", "profile_url": None},
+    "difficulty": "easy",
+    "min_moves": 1,
+    "known_solution": [
+        {"type": "actor", "name": "Matt Damon", "id": "1892", "profile_url": "/m.jpg"},
+        {
+            "type": "movie",
+            "title": "The Departed",
+            "id": "1422",
+            "year": "2006",
+            "poster_url": "/p.jpg",
+            "backdrop_url": None,
+        },
+        {"type": "actor", "name": "Jack Nicholson", "id": "514", "profile_url": None},
+    ],
+}
+
+
+class Walk:
+    """Stands in for the walk, recording what it was asked."""
+
+    def __init__(self, answer: dict | BaseException) -> None:
+        self.answer = answer
+        self.asked: list[tuple[object, str]] = []
+
+    async def __call__(self, client, difficulty: str) -> dict:
+        self.asked.append((client, difficulty))
+        if isinstance(self.answer, BaseException):
+            raise self.answer
+        return self.answer
+
+
+@pytest.fixture
+def walk(monkeypatch: pytest.MonkeyPatch):
+    def install(answer: dict | BaseException) -> Walk:
+        fake = Walk(answer)
+        monkeypatch.setattr("tmdb_cinema_graph.service.app.generate_puzzle", fake)
+        return fake
+
+    return install
+
+
+def test_a_puzzle_is_the_walks_in_the_apis_terms(walk):
+    fake = FakeClient()
+    made = walk(WALKED)
+
+    puzzle = _client(fake).get("/v1/puzzles", params={"difficulty": "easy"}).json()
+
+    assert made.asked == [(fake, "easy")]
+    assert puzzle == {
+        "start": {"id": "1892", "name": "Matt Damon", "image_url": "/m.jpg"},
+        "end": {"id": "514", "name": "Jack Nicholson", "image_url": None},
+        "difficulty": "easy",
+        "min_moves": 1,
+        "known_solution": [
+            {
+                "type": "actor",
+                "id": "1892",
+                "name": "Matt Damon",
+                "image_url": "/m.jpg",
+            },
+            {
+                "type": "movie",
+                "id": "1422",
+                "title": "The Departed",
+                "year": "2006",
+                "poster_url": "/p.jpg",
+                "backdrop_url": None,
+            },
+            {"type": "actor", "id": "514", "name": "Jack Nicholson", "image_url": None},
+        ],
+    }
+
+
+def test_an_unknown_difficulty_is_refused(walk):
+    made = walk(WALKED)
+
+    response = _client().get("/v1/puzzles", params={"difficulty": "impossible"})
+
+    assert response.status_code == 422
+    assert made.asked == []
+
+
+def test_a_walk_that_gives_up_is_reported_as_unavailable(walk):
+    walk(RuntimeError("Failed to generate a valid medium puzzle after 15 attempts."))
+
+    response = _client().get("/v1/puzzles", params={"difficulty": "medium"})
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Could not make a medium puzzle"}
+
+
+def test_a_tmdb_refusal_while_walking_is_reported_as_unavailable(walk):
+    walk(_status_error(429))
+
+    response = _client().get("/v1/puzzles", params={"difficulty": "hard"})
 
     assert response.status_code == 503
