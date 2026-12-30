@@ -10,6 +10,15 @@ from dataclasses import dataclass, field
 from .tmdb_models import Movie
 
 
+def is_adult(movie: Movie) -> bool:
+    """Whether TMDb flags ``movie`` as adult or softcore.
+
+    Puzzles never use such a film (cinema-game ADR 0012). Unlike a
+    ``MovieFilter``, this is a rule, not a threshold to relax.
+    """
+    return movie.adult or movie.softcore
+
+
 @dataclass
 class MovieFilter:
     """Criteria for filtering movies returned by TMDb.

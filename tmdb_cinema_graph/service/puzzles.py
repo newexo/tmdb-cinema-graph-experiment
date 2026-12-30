@@ -5,14 +5,15 @@ No LLM needed here — pure TMDb API calls.
 
 The walk, its thresholds and its movie filters are TMDb's: they read TMDb's
 popularity and movie fields. Moved unchanged from cinema_game, with its
-difficulty table, when TMDb became a service (cinema-game ADR 0011). A
+difficulty table, when TMDb became a service (cinema-game ADR 0011). Since
+then it never uses a film TMDb flags as adult or softcore (ADR 0012). A
 graph-based puzzle maker replaces it (GEN-441).
 """
 
 import asyncio
 import random
 
-from ..filters import MovieFilter
+from ..filters import MovieFilter, is_adult
 from ..tmdb.client import TMDbClient
 
 # Hops = number of actor→movie→actor steps.
@@ -148,6 +149,9 @@ async def _random_walk(
     for hop in range(hops):
         # Get movies for current actor, sorted by popularity
         movies = await tmdb.get_person_movies(current_actor_id, limit=20)
+        # Before the filter, whose fallback to the whole list would let
+        # adult films back in.
+        movies = [m for m in movies if not is_adult(m)]
         if movie_filter:
             filtered = [m for m in movies if movie_filter.accepts(m)]
             movies = filtered or movies
