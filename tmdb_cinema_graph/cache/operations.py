@@ -23,6 +23,7 @@ from sqlalchemy import Engine, delete, exists, or_, select
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.orm import Session, joinedload
 
+from ..filters import is_unused
 from ..tmdb_models import (
     CastMember,
     Movie,
@@ -151,12 +152,33 @@ def upsert_credit(
 # Both store functions write people, then movies, then credits. Keeping the
 # table order the same in both, and key order within a table (see
 # _bulk_upsert), is what keeps concurrent writers from deadlocking.
+#
+# Neither stores a film the game never uses (filters.is_unused), and a film is
+# stored with the fields the game reads, as TMDb gives them (cinema-game ADR
+# 0012).
+
+
+def _film_row(movie: Movie) -> dict[str, Any]:
+    return {
+        "tmdb_id": movie.id,
+        "title": movie.title,
+        "release_date": movie.release_date,
+        "poster_path": movie.poster_path,
+        "popularity": movie.popularity,
+        "original_language": movie.original_language,
+        "vote_average": movie.vote_average,
+        "vote_count": movie.vote_count,
+    }
 
 
 def store_person_movies(
     session: Session, person: Person, movies: list[MovieCreditRole]
 ):
-    """Cache a person and their filmography (from get_person_movies), and commit."""
+    """Cache a person and their filmography (from get_person_movies), and commit.
+
+    Films the game never uses are left out.
+    """
+    movies = [m for m in movies if not is_unused(m)]
     now = utcnow()
     _bulk_upsert(
         session,
@@ -176,16 +198,7 @@ def store_person_movies(
     _bulk_upsert(
         session,
         MovieRecord,
-        [
-            {
-                "tmdb_id": m.id,
-                "title": m.title,
-                "release_date": m.release_date,
-                "poster_path": m.poster_path,
-                "popularity": m.popularity,
-            }
-            for m in movies
-        ],
+        [_film_row(m) for m in movies],
         key=["tmdb_id"],
         now=now,
     )
@@ -208,7 +221,12 @@ def store_person_movies(
 
 
 def store_movie_cast(session: Session, movie: Movie, cast: list[CastMember]):
-    """Cache a movie and its cast (from get_movie_cast), and commit."""
+    """Cache a movie and its cast (from get_movie_cast), and commit.
+
+    Nothing is stored for a film the game never uses.
+    """
+    if is_unused(movie):
+        return
     now = utcnow()
     _bulk_upsert(
         session,
@@ -228,16 +246,7 @@ def store_movie_cast(session: Session, movie: Movie, cast: list[CastMember]):
     _bulk_upsert(
         session,
         MovieRecord,
-        [
-            {
-                "tmdb_id": movie.id,
-                "title": movie.title,
-                "release_date": movie.release_date,
-                "poster_path": movie.poster_path,
-                "popularity": movie.popularity,
-                "cast_fetched_at": now,
-            }
-        ],
+        [{**_film_row(movie), "cast_fetched_at": now}],
         key=["tmdb_id"],
         now=now,
     )
@@ -291,7 +300,8 @@ def get_cached_movie_cast(
 ) -> list[CreditRecord] | None:
     """Return cached credits for a movie, or None if the movie isn't cached.
 
-    Each credit's ``person`` is loaded in the same query.
+    Credits come in billing order, with unbilled ones last. Each credit's
+    ``person`` is loaded in the same query.
 
     Args:
         session: The session to read with.
@@ -304,6 +314,11 @@ def get_cached_movie_cast(
         select(CreditRecord)
         .where(CreditRecord.movie_id == movie_id)
         .options(joinedload(CreditRecord.person))
+        .order_by(
+            CreditRecord.credit_order.is_(None),
+            CreditRecord.credit_order,
+            CreditRecord.person_id,
+        )
     )
     if since is not None:
         stmt = stmt.where(CreditRecord.fetched_at >= since)
@@ -334,7 +349,7 @@ def _locked_ids(column, *conditions):
 def purge_expired(engine: Engine, max_age: timedelta) -> dict[str, int]:
     """Delete cached rows fetched more than ``max_age`` ago.
 
-    art-graph never calls this itself: the service that owns the database
+    The cache never calls this itself: the service that owns the database
     decides when to run it.
 
     Credits go first, including a fresh credit whose person or movie has

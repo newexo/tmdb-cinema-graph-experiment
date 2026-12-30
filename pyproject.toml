@@ -1,6 +1,6 @@
 [project]
 name = "tmdb_cinema_graph"
-version = "0.1.2"
+version = "0.2.0"
 description = "A TMDb client with a database cache, for building cinema graphs"
 authors = [{ name = "Reuben Brasher", email = "rkbrasher@gmail.com" }]
 license = "MIT"
@@ -13,6 +13,17 @@ dependencies = [
     "pydantic>=2.7.3,<3.0.0",
     "httpx>=0.28.0,<0.29.0",
     "sqlalchemy>=2.0.49,<3.0.0",
+]
+
+[project.optional-dependencies]
+# The data-source service (cinema-game ADR 0011), in tmdb_cinema_graph.service.
+# The client and cache need none of it. Same FastAPI, uvicorn and psycopg
+# ranges as cinema_game.
+service = [
+    "fastapi>=0.135.2,<0.136.0",
+    "rapidfuzz>=3.12.0,<4.0.0",
+    "uvicorn>=0.30.0,<0.31.0",
+    "psycopg[binary]>=3.2,<4.0",
 ]
 
 [tool.poetry]
@@ -84,6 +95,9 @@ exclude_lines = [
 # The test suite imports pytest, which is correctly a dev dependency.
 [tool.deptry.per_rule_ignores]
 DEP004 = ["pytest"]
+# uvicorn runs the service (see the Dockerfile), and psycopg is the Postgres
+# driver SQLAlchemy loads from a postgresql+psycopg:// URL. Neither is imported.
+DEP002 = ["uvicorn", "psycopg"]
 
 [build-system]
 requires = ["poetry-core>=2.0.0,<3.0.0"]

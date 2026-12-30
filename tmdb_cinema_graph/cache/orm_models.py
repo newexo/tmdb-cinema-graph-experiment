@@ -58,6 +58,10 @@ class MovieRecord(Base):
     release_date = Column(Date, nullable=True)
     poster_path = Column(String, nullable=True)
     popularity = Column(Float, default=0.0)
+    # What the walk's film filters read, as TMDb gives them (ADR 0012).
+    original_language = Column(String, nullable=True)
+    vote_average = Column(Float, nullable=True)
+    vote_count = Column(Integer, nullable=True)
     # As on PersonRecord.
     fetched_at = Column(DateTime, default=utcnow, nullable=False)
     # When the movie's whole cast was last fetched, or null if never. Storing

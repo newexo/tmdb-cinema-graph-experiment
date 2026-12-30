@@ -8,6 +8,7 @@ from ..tmdb_models import (
     BelongsToCollection,
     Genre,
     Movie,
+    MovieCreditRole,
     MovieCredits,
     MovieSearchResults,
     Person,
@@ -461,6 +462,7 @@ class TestMovieDefaults:
     def test_minimal_construction(self):
         movie = Movie(id=1, title="Test")
         assert movie.adult is False
+        assert movie.softcore is False
         assert movie.original_language == "en"
         assert movie.original_title == "Test"
         assert movie.overview == ""
@@ -607,3 +609,10 @@ class TestNullDepartment:
         )
 
         assert credits.cast[0].known_for_department is None
+
+
+def test_a_film_keeps_tmdbs_softcore_flag():
+    """TMDb flags softcore films in a filmography (ADR 0012)."""
+    role = MovieCreditRole(id=1, title="Flagged", softcore=True)
+
+    assert role.softcore is True

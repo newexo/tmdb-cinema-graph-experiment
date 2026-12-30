@@ -1,29 +1,28 @@
-"""Tests for CachedTMDbClient — verifies cache hit/miss behavior.
+"""Tests for CachedTMDbClient: what it asks TMDb, and what it caches.
 
-Uses an in-memory SQLite DB and patches the parent TMDbClient API methods
-so no real HTTP calls are made.
+Uses an in-memory SQLite database, and a fake TMDb behind the client's
+``_get`` that records every request, so no real HTTP calls are made.
 """
 
-from datetime import UTC, date, datetime, timedelta
-from unittest.mock import AsyncMock, patch
+from datetime import UTC, datetime, timedelta
+from unittest.mock import patch
 
 import pytest
 import sqlalchemy
+from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from tmdb_cinema_graph.cache.cached_client import CachedTMDbClient
+from tmdb_cinema_graph.cache.operations import store_person_movies
 from tmdb_cinema_graph.cache.orm_models import (
     Base,
     MovieRecord,
     PersonRecord,
 )
+from tmdb_cinema_graph.filters import MovieFilter
+from tmdb_cinema_graph.service.puzzles import _random_walk
 from tmdb_cinema_graph.tmdb.config import TMDbConfig
-from tmdb_cinema_graph.tmdb_models import (
-    CastMember,
-    Movie,
-    MovieCreditRole,
-    Person,
-)
+from tmdb_cinema_graph.tmdb_models import MovieCreditRole, Person
 
 
 @pytest.fixture
@@ -52,334 +51,237 @@ def client(config, engine):
     return CachedTMDbClient(config, engine=engine, max_age=MAX_AGE)
 
 
-PERSON = Person(id=6193, name="Leonardo DiCaprio", popularity=80.0)
-MOVIES = [
-    MovieCreditRole(
-        id=27205,
-        title="Inception",
-        release_date=date(2010, 7, 16),
-        popularity=90.0,
-        character="Cobb",
-        order=0,
-    ),
-    MovieCreditRole(
-        id=597,
-        title="Titanic",
-        release_date=date(1997, 12, 19),
-        popularity=85.0,
-        character="Jack Dawson",
-        order=0,
-    ),
+# -- a fake TMDb ----------------------------------------------------------------
+
+PERSON = {"id": 6193, "name": "Leonardo DiCaprio", "popularity": 80.0}
+FILMOGRAPHY = [
+    {
+        "id": 597,
+        "title": "Titanic",
+        "release_date": "1997-12-19",
+        "popularity": 85.0,
+        "vote_average": 7.9,
+        "vote_count": 25000,
+        "character": "Jack Dawson",
+        "order": 0,
+    },
+    {
+        "id": 27205,
+        "title": "Inception",
+        "release_date": "2010-07-16",
+        "popularity": 90.0,
+        "vote_average": 8.4,
+        "vote_count": 36000,
+        "character": "Cobb",
+        "order": 0,
+    },
+]
+FILM = {"id": 27205, "title": "Inception", "popularity": 90.0}
+CAST = [
+    {"id": 6193, "name": "Leonardo DiCaprio", "character": "Cobb", "order": 0},
+    {"id": 24045, "name": "Joseph Gordon-Levitt", "character": "Arthur", "order": 1},
 ]
 
-MOVIE = Movie(
-    id=27205, title="Inception", release_date=date(2010, 7, 16), popularity=90.0
-)
-CAST = [
-    CastMember(
-        id=6193, name="Leonardo DiCaprio", character="Cobb", order=0, popularity=80.0
-    ),
-    CastMember(
-        id=24045,
-        name="Joseph Gordon-Levitt",
-        character="Arthur",
-        order=1,
-        popularity=50.0,
-    ),
-]
+
+class FakeTMDb:
+    """Answers the client's requests from tables, and records each one.
+
+    Appended credits carry no id, as the most a test may assume of TMDb. The
+    separate credits endpoints are served too, so that a test can show what a
+    client using them asks for.
+    """
+
+    def __init__(self) -> None:
+        self.people = {PERSON["id"]: (PERSON, FILMOGRAPHY)}
+        self.films = {FILM["id"]: (FILM, CAST)}
+        self.requests: list[tuple[str, dict | None]] = []
+
+    async def get(self, path: str, params: dict | None = None) -> dict:
+        self.requests.append((path, params))
+        kind, tmdb_id, *rest = path.strip("/").split("/")
+        tmdb_id = int(tmdb_id)
+        append = (params or {}).get("append_to_response")
+        if kind == "person" and not rest:
+            person, films = self.people[tmdb_id]
+            if append == "movie_credits":
+                return {**person, "movie_credits": {"cast": films, "crew": []}}
+            return person
+        if kind == "person" and rest == ["movie_credits"]:
+            return {"id": tmdb_id, "cast": self.people[tmdb_id][1], "crew": []}
+        if kind == "movie" and not rest:
+            film, cast = self.films[tmdb_id]
+            if append == "credits":
+                return {**film, "credits": {"cast": cast, "crew": []}}
+            return film
+        if kind == "movie" and rest == ["credits"]:
+            return {"id": tmdb_id, "cast": self.films[tmdb_id][1], "crew": []}
+        raise AssertionError(f"unexpected request: {path} {params}")
+
+
+@pytest.fixture
+def tmdb(client, monkeypatch):
+    fake = FakeTMDb()
+    monkeypatch.setattr(client, "_get", fake.get)
+    return fake
+
+
+FILMOGRAPHY_REQUEST = ("/person/6193", {"append_to_response": "movie_credits"})
+CAST_REQUEST = ("/movie/27205", {"append_to_response": "credits"})
+
+
+def _age(engine, model, column, tmdb_id):
+    old = datetime.now(UTC).replace(tzinfo=None) - MAX_AGE - timedelta(days=1)
+    with engine.begin() as conn:
+        conn.execute(
+            sqlalchemy.update(model)
+            .where(model.tmdb_id == tmdb_id)
+            .values({column: old})
+        )
+
+
+# -- filmographies --------------------------------------------------------------
 
 
 class TestGetPersonMovies:
-    @pytest.mark.asyncio
-    async def test_cache_miss_calls_api(self, client):
-        with (
-            patch.object(
-                client.__class__.__bases__[0],
-                "get_person_movies",
-                new_callable=AsyncMock,
-                return_value=MOVIES,
-            ) as mock_api,
-            patch.object(
-                client,
-                "get_person_details",
-                new_callable=AsyncMock,
-                return_value=PERSON,
-            ),
-        ):
-            result = await client.get_person_movies(6193)
-            mock_api.assert_called_once_with(6193, limit=20)
-            assert len(result) == 2
+    async def test_a_miss_is_one_request(self, client, tmdb):
+        result = await client.get_person_movies(6193)
 
-    @pytest.mark.asyncio
-    async def test_cache_hit_skips_api(self, client):
-        # Populate cache
-        with (
-            patch.object(
-                client.__class__.__bases__[0],
-                "get_person_movies",
-                new_callable=AsyncMock,
-                return_value=MOVIES,
-            ),
-            patch.object(
-                client,
-                "get_person_details",
-                new_callable=AsyncMock,
-                return_value=PERSON,
-            ),
-        ):
-            await client.get_person_movies(6193)
+        assert tmdb.requests == [FILMOGRAPHY_REQUEST]
+        assert [m.title for m in result] == ["Inception", "Titanic"]
 
-        # Second call with trust_cache=True should hit cache
-        with patch.object(
-            client.__class__.__bases__[0],
-            "get_person_movies",
-            new_callable=AsyncMock,
-        ) as mock_api:
-            result = await client.get_person_movies(6193, trust_cache=True)
-            mock_api.assert_not_called()
-            assert len(result) == 2
-            titles = {m.title for m in result}
-            assert titles == {"Inception", "Titanic"}
+    async def test_a_hit_makes_no_request(self, client, tmdb):
+        await client.get_person_movies(6193)
+        tmdb.requests.clear()
 
-    @pytest.mark.asyncio
-    async def test_cached_results_sorted_by_popularity(self, client):
-        with (
-            patch.object(
-                client.__class__.__bases__[0],
-                "get_person_movies",
-                new_callable=AsyncMock,
-                return_value=MOVIES,
-            ),
-            patch.object(
-                client,
-                "get_person_details",
-                new_callable=AsyncMock,
-                return_value=PERSON,
-            ),
-        ):
-            await client.get_person_movies(6193)
+        result = await client.get_person_movies(6193)
 
-        with patch.object(
-            client.__class__.__bases__[0],
-            "get_person_movies",
-            new_callable=AsyncMock,
-        ):
-            result = await client.get_person_movies(6193, trust_cache=True)
-            assert result[0].title == "Inception"  # popularity 90
-            assert result[1].title == "Titanic"  # popularity 85
+        assert tmdb.requests == []
+        assert [m.title for m in result] == ["Inception", "Titanic"]
 
-    @pytest.mark.asyncio
-    async def test_default_does_not_trust_cache(self, client):
-        """get_person_movies defaults to trust_cache=False, always hitting API."""
-        # Populate cache
-        with (
-            patch.object(
-                client.__class__.__bases__[0],
-                "get_person_movies",
-                new_callable=AsyncMock,
-                return_value=MOVIES,
-            ),
-            patch.object(
-                client,
-                "get_person_details",
-                new_callable=AsyncMock,
-                return_value=PERSON,
-            ),
-        ):
-            await client.get_person_movies(6193)
+    async def test_a_cached_filmography_keeps_its_votes(self, client, tmdb):
+        await client.get_person_movies(6193)
 
-        # Default call (trust_cache=False) should still hit API
-        with (
-            patch.object(
-                client.__class__.__bases__[0],
-                "get_person_movies",
-                new_callable=AsyncMock,
-                return_value=MOVIES,
-            ) as mock_api,
-            patch.object(
-                client,
-                "get_person_details",
-                new_callable=AsyncMock,
-                return_value=PERSON,
-            ),
-        ):
-            await client.get_person_movies(6193)
-            mock_api.assert_called_once()
+        result = await client.get_person_movies(6193)
 
-    @pytest.mark.asyncio
-    async def test_incidental_person_not_trusted(self, client):
-        """A person added via store_movie_cast should not be a cache hit."""
-        # Store a movie cast — this creates person records incidentally
-        with (
-            patch.object(
-                client.__class__.__bases__[0],
-                "get_movie_cast",
-                new_callable=AsyncMock,
-                return_value=CAST,
-            ),
-            patch.object(
-                client,
-                "search_movie_by_id",
-                new_callable=AsyncMock,
-                return_value=MOVIE,
-            ),
-        ):
-            await client.get_movie_cast(27205)
+        assert [(m.vote_average, m.vote_count) for m in result] == [
+            (8.4, 36000),
+            (7.9, 25000),
+        ]
 
-        # Asking for person movies with trust_cache=True should still miss,
-        # because the filmography was never fetched
-        with (
-            patch.object(
-                client.__class__.__bases__[0],
-                "get_person_movies",
-                new_callable=AsyncMock,
-                return_value=MOVIES,
-            ) as mock_api,
-            patch.object(
-                client,
-                "get_person_details",
-                new_callable=AsyncMock,
-                return_value=PERSON,
-            ),
-        ):
-            await client.get_person_movies(6193, trust_cache=True)
-            mock_api.assert_called_once()
+    async def test_trust_cache_false_asks_tmdb(self, client, tmdb):
+        await client.get_person_movies(6193)
+
+        await client.get_person_movies(6193, trust_cache=False)
+
+        assert tmdb.requests == [FILMOGRAPHY_REQUEST, FILMOGRAPHY_REQUEST]
+
+    async def test_the_whole_filmography_is_cached(self, client, tmdb):
+        films = [
+            {"id": i, "title": f"Film {i}", "popularity": float(i)} for i in range(30)
+        ]
+        tmdb.people[6193] = (PERSON, films)
+
+        first = await client.get_person_movies(6193, limit=15)
+        second = await client.get_person_movies(6193, limit=20)
+
+        assert len(first) == 15
+        assert len(second) == 20
+        assert tmdb.requests == [FILMOGRAPHY_REQUEST]
+
+    async def test_unused_films_are_not_returned_fresh_or_cached(self, client, tmdb):
+        films = [*FILMOGRAPHY, {"id": 1, "title": "Adult", "adult": True}]
+        tmdb.people[6193] = (PERSON, films)
+
+        fresh = await client.get_person_movies(6193)
+        cached = await client.get_person_movies(6193)
+
+        assert [m.id for m in fresh] == [m.id for m in cached] == [27205, 597]
+
+    async def test_a_person_from_a_cast_has_no_filmography(self, client, tmdb):
+        """Caching a cast writes its people, not their filmographies."""
+        await client.get_movie_cast(27205)
+
+        await client.get_person_movies(6193)
+
+        assert tmdb.requests == [CAST_REQUEST, FILMOGRAPHY_REQUEST]
+
+
+# -- casts ------------------------------------------------------------------------
 
 
 class TestGetMovieCast:
-    @pytest.mark.asyncio
-    async def test_cache_miss_calls_api(self, client):
-        with (
-            patch.object(
-                client.__class__.__bases__[0],
-                "get_movie_cast",
-                new_callable=AsyncMock,
-                return_value=CAST,
-            ) as mock_api,
-            patch.object(
-                client,
-                "search_movie_by_id",
-                new_callable=AsyncMock,
-                return_value=MOVIE,
-            ),
-        ):
-            result = await client.get_movie_cast(27205)
-            mock_api.assert_called_once_with(27205)
-            assert len(result) == 2
+    async def test_a_miss_is_one_request(self, client, tmdb):
+        result = await client.get_movie_cast(27205)
 
-    @pytest.mark.asyncio
-    async def test_cache_hit_skips_api(self, client):
-        # Populate cache
-        with (
-            patch.object(
-                client.__class__.__bases__[0],
-                "get_movie_cast",
-                new_callable=AsyncMock,
-                return_value=CAST,
-            ),
-            patch.object(
-                client,
-                "search_movie_by_id",
-                new_callable=AsyncMock,
-                return_value=MOVIE,
-            ),
-        ):
-            await client.get_movie_cast(27205)
+        assert tmdb.requests == [CAST_REQUEST]
+        assert [c.name for c in result] == ["Leonardo DiCaprio", "Joseph Gordon-Levitt"]
 
-        # Second call should hit cache
-        with patch.object(
-            client.__class__.__bases__[0],
-            "get_movie_cast",
-            new_callable=AsyncMock,
-        ) as mock_api:
-            result = await client.get_movie_cast(27205)
-            mock_api.assert_not_called()
-            assert len(result) == 2
-            names = {c.name for c in result}
-            assert names == {"Leonardo DiCaprio", "Joseph Gordon-Levitt"}
+    async def test_a_hit_makes_no_request(self, client, tmdb):
+        await client.get_movie_cast(27205)
+        tmdb.requests.clear()
 
-    @pytest.mark.asyncio
-    async def test_trust_cache_false_skips_cache(self, client):
-        """get_movie_cast with trust_cache=False always hits API."""
-        # Populate cache
-        with (
-            patch.object(
-                client.__class__.__bases__[0],
-                "get_movie_cast",
-                new_callable=AsyncMock,
-                return_value=CAST,
-            ),
-            patch.object(
-                client,
-                "search_movie_by_id",
-                new_callable=AsyncMock,
-                return_value=MOVIE,
-            ),
-        ):
-            await client.get_movie_cast(27205)
+        result = await client.get_movie_cast(27205)
 
-        # Call with trust_cache=False should still hit API
-        with (
-            patch.object(
-                client.__class__.__bases__[0],
-                "get_movie_cast",
-                new_callable=AsyncMock,
-                return_value=CAST,
-            ) as mock_api,
-            patch.object(
-                client,
-                "search_movie_by_id",
-                new_callable=AsyncMock,
-                return_value=MOVIE,
-            ),
-        ):
-            await client.get_movie_cast(27205, trust_cache=False)
-            mock_api.assert_called_once()
+        assert tmdb.requests == []
+        assert [c.name for c in result] == ["Leonardo DiCaprio", "Joseph Gordon-Levitt"]
 
-    @pytest.mark.asyncio
-    async def test_incidental_movie_not_trusted(self, client):
-        """A movie added via store_person_movies should not be a cast cache hit."""
-        # Store a person's filmography — this creates movie records incidentally
-        with (
-            patch.object(
-                client.__class__.__bases__[0],
-                "get_person_movies",
-                new_callable=AsyncMock,
-                return_value=MOVIES,
-            ),
-            patch.object(
-                client,
-                "get_person_details",
-                new_callable=AsyncMock,
-                return_value=PERSON,
-            ),
-        ):
-            await client.get_person_movies(6193)
+    async def test_trust_cache_false_asks_tmdb(self, client, tmdb):
+        await client.get_movie_cast(27205)
 
-        # Asking for movie cast should miss — the cast was never fetched
-        with (
-            patch.object(
-                client.__class__.__bases__[0],
-                "get_movie_cast",
-                new_callable=AsyncMock,
-                return_value=CAST,
-            ) as mock_api,
-            patch.object(
-                client,
-                "search_movie_by_id",
-                new_callable=AsyncMock,
-                return_value=MOVIE,
-            ),
-        ):
-            await client.get_movie_cast(27205)
-            mock_api.assert_called_once()
+        await client.get_movie_cast(27205, trust_cache=False)
+
+        assert tmdb.requests == [CAST_REQUEST, CAST_REQUEST]
+
+    async def test_a_film_from_a_filmography_has_no_cast(self, client, tmdb):
+        """Caching a filmography writes its films, not their casts."""
+        await client.get_person_movies(6193)
+
+        await client.get_movie_cast(27205)
+
+        assert tmdb.requests == [FILMOGRAPHY_REQUEST, CAST_REQUEST]
+
+    async def test_an_unused_films_cast_is_answered_but_not_cached(self, client, tmdb):
+        tmdb.films[27205] = ({**FILM, "adult": True}, CAST)
+
+        first = await client.get_movie_cast(27205)
+        second = await client.get_movie_cast(27205)
+
+        assert [c.name for c in first] == [c.name for c in second]
+        assert tmdb.requests == [CAST_REQUEST, CAST_REQUEST]
+
+
+# -- the walk ---------------------------------------------------------------------
+
+
+async def test_the_walk_is_answered_from_cached_filmographies(client, tmdb):
+    """A filmography the walk has fetched once is not fetched again (GEN-444)."""
+    tmdb.people[24045] = (
+        {"id": 24045, "name": "Joseph Gordon-Levitt", "popularity": 50.0},
+        [],
+    )
+    start = Person(**PERSON)
+
+    with patch("tmdb_cinema_graph.service.puzzles.random") as chosen:
+        chosen.choice.side_effect = lambda options: options[0]
+        for _ in range(2):
+            await _random_walk(client, start, hops=1, min_popularity=5.0)
+
+    filmographies = [
+        (path, params)
+        for path, params in tmdb.requests
+        if path.startswith("/person/6193")
+        and ("movie_credits" in path or params == FILMOGRAPHY_REQUEST[1])
+    ]
+    assert len(filmographies) == 1, filmographies
+
+
+# -- the database work runs off the event loop -----------------------------------
 
 
 class TestDatabaseWorkIsOffTheEventLoop:
-    """The cache's database calls must not run on the caller's event loop."""
-
-    @pytest.mark.asyncio
-    async def test_reads_and_writes_run_in_a_worker_thread(self, client, monkeypatch):
+    async def test_reads_and_writes_run_in_a_worker_thread(
+        self, client, tmdb, monkeypatch
+    ):
         import threading
 
         from tmdb_cinema_graph.cache import cached_client
@@ -402,24 +304,10 @@ class TestDatabaseWorkIsOffTheEventLoop:
         ):
             spy(name, getattr(cached_client, name))
 
-        with (
-            patch(
-                "tmdb_cinema_graph.tmdb.client.TMDbClient.get_person_movies",
-                new_callable=AsyncMock,
-                return_value=MOVIES,
-            ),
-            patch(
-                "tmdb_cinema_graph.tmdb.client.TMDbClient.get_movie_cast",
-                new_callable=AsyncMock,
-                return_value=CAST,
-            ),
-            patch.object(client, "search_person_by_id", return_value=PERSON),
-            patch.object(client, "search_movie_by_id", return_value=MOVIE),
-        ):
-            await client.get_person_movies(PERSON.id)
-            await client.get_person_movies(PERSON.id, trust_cache=True)
-            await client.get_movie_cast(MOVIE.id)
-            await client.get_movie_cast(MOVIE.id)
+        await client.get_person_movies(6193)
+        await client.get_person_movies(6193)
+        await client.get_movie_cast(27205)
+        await client.get_movie_cast(27205)
 
         assert set(seen) == {
             "store_person_movies",
@@ -430,30 +318,7 @@ class TestDatabaseWorkIsOffTheEventLoop:
         assert all(thread != loop_thread for thread in seen.values()), seen
 
 
-def _age(engine, model, column, tmdb_id):
-    old = datetime.now(UTC).replace(tzinfo=None) - MAX_AGE - timedelta(days=1)
-    with engine.begin() as conn:
-        conn.execute(
-            sqlalchemy.update(model)
-            .where(model.tmdb_id == tmdb_id)
-            .values({column: old})
-        )
-
-
-def _patched_person_movies(client, mock_api=None):
-    return (
-        patch.object(
-            client.__class__.__bases__[0],
-            "get_person_movies",
-            new_callable=AsyncMock,
-            return_value=MOVIES,
-        )
-        if mock_api is None
-        else mock_api,
-        patch.object(
-            client, "get_person_details", new_callable=AsyncMock, return_value=PERSON
-        ),
-    )
+# -- expiry -----------------------------------------------------------------------
 
 
 class TestMaxAge:
@@ -469,71 +334,55 @@ class TestMaxAge:
     def test_a_long_max_age_is_allowed(self, config, engine):
         CachedTMDbClient(config, engine=engine, max_age=timedelta(days=3650))
 
-    @pytest.mark.asyncio
-    async def test_an_expired_filmography_is_a_miss(self, client, engine):
-        api, details = _patched_person_movies(client)
-        with api, details:
-            await client.get_person_movies(6193)
+    async def test_an_expired_filmography_is_a_miss(self, client, engine, tmdb):
+        await client.get_person_movies(6193)
         _age(engine, PersonRecord, "filmography_fetched_at", 6193)
 
-        api, details = _patched_person_movies(client)
-        with api as mock_api, details:
-            await client.get_person_movies(6193, trust_cache=True)
-            mock_api.assert_called_once()
+        await client.get_person_movies(6193)
 
-    @pytest.mark.asyncio
+        assert tmdb.requests == [FILMOGRAPHY_REQUEST, FILMOGRAPHY_REQUEST]
+
     async def test_a_refreshed_person_row_does_not_refresh_the_filmography(
-        self, client, engine
+        self, client, engine, tmdb
     ):
         """Fetching a cast rewrites the person row, not their filmography."""
-        api, details = _patched_person_movies(client)
-        with api, details:
-            await client.get_person_movies(6193)
+        await client.get_person_movies(6193)
         _age(engine, PersonRecord, "filmography_fetched_at", 6193)
-        with (
-            patch.object(
-                client.__class__.__bases__[0],
-                "get_movie_cast",
-                new_callable=AsyncMock,
-                return_value=CAST,
-            ),
-            patch.object(
-                client, "search_movie_by_id", new_callable=AsyncMock, return_value=MOVIE
-            ),
-        ):
-            await client.get_movie_cast(27205)
+        await client.get_movie_cast(27205)
 
-        api, details = _patched_person_movies(client)
-        with api as mock_api, details:
-            await client.get_person_movies(6193, trust_cache=True)
-            mock_api.assert_called_once()
+        await client.get_person_movies(6193)
 
-    @pytest.mark.asyncio
-    async def test_an_expired_cast_is_a_miss(self, client, engine):
-        with (
-            patch.object(
-                client.__class__.__bases__[0],
-                "get_movie_cast",
-                new_callable=AsyncMock,
-                return_value=CAST,
-            ),
-            patch.object(
-                client, "search_movie_by_id", new_callable=AsyncMock, return_value=MOVIE
-            ),
-        ):
-            await client.get_movie_cast(27205)
+        assert tmdb.requests == [
+            FILMOGRAPHY_REQUEST,
+            CAST_REQUEST,
+            FILMOGRAPHY_REQUEST,
+        ]
+
+    async def test_an_expired_cast_is_a_miss(self, client, engine, tmdb):
+        await client.get_movie_cast(27205)
         _age(engine, MovieRecord, "cast_fetched_at", 27205)
 
-        with (
-            patch.object(
-                client.__class__.__bases__[0],
-                "get_movie_cast",
-                new_callable=AsyncMock,
-                return_value=CAST,
-            ) as mock_api,
-            patch.object(
-                client, "search_movie_by_id", new_callable=AsyncMock, return_value=MOVIE
-            ),
-        ):
-            await client.get_movie_cast(27205)
-            mock_api.assert_called_once()
+        await client.get_movie_cast(27205)
+
+        assert tmdb.requests == [CAST_REQUEST, CAST_REQUEST]
+
+
+async def test_a_cached_film_passes_the_filter_a_fresh_one_passes(client, engine):
+    """Cached films keep their votes and language (cinema-game ADR 0012)."""
+    rated = MovieCreditRole(
+        id=100,
+        title="Rated",
+        original_language="en",
+        vote_average=7.0,
+        vote_count=900,
+        popularity=30.0,
+    )
+    easy = MovieFilter(min_vote_average=5.5, min_vote_count=500, min_popularity=5.0)
+    assert easy.accepts(rated)
+    with Session(bind=engine) as session:
+        store_person_movies(session, Person(**PERSON), [rated])
+
+    cached = await client.get_person_movies(PERSON["id"], trust_cache=True)
+
+    assert [m.id for m in cached] == [100]
+    assert easy.accepts(cached[0])

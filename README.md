@@ -26,13 +26,24 @@ TMDb's API takes the key as a URL parameter. The client hides it, as
 
 ## Cache behaviour
 
-Movie casts are essentially immutable once fetched. Actor filmographies grow
-over time. The cache records when each movie's cast and each person's
-filmography was last fetched in full, and both `get_movie_cast` and
-`get_person_movies` accept a `trust_cache` parameter:
+`CachedTMDbClient` answers `get_person_movies` and `get_movie_cast` from its
+cache (cinema-game ADR 0012):
 
-- `get_movie_cast(movie_id, trust_cache=True)` -- trusts cache by default
-- `get_person_movies(person_id, trust_cache=False)` -- hits API by default
+- **One request per miss.** A filmography is fetched with its person, and a
+  cast with its movie, in a single request (`append_to_response`), and cached
+  in full: `limit` applies only to what is returned.
+- **What is kept.** A movie keeps its title, release date, poster, popularity,
+  original language and votes; a person their name, profile image and
+  popularity; a credit its character and billing order. A cached cast comes
+  back in billing order.
+- **What is never kept.** Adult, softcore, documentary and TV films are not
+  cached, and are left out of filmographies. The cast of such a film is
+  returned, but not cached.
+- **Trusted by default.** Both methods answer from the cache within
+  `max_age`. Pass `trust_cache=False` to fetch from TMDb regardless.
+- **An old cache is refused.** If the tables were made by an older version,
+  the client raises `StaleCacheSchema` and changes nothing. Drop the tables,
+  or use a new database.
 
 ## Cache expiry
 
@@ -59,6 +70,84 @@ sets no limit of its own: the right `max_age` depends on the data source's
 terms. TMDb's API terms, for example, forbid caching its data for longer than
 six months.
 
+## The data-source service
+
+`tmdb_cinema_graph.service` serves TMDb to the Cinema Game as a data source
+over HTTP, so that the game holds no TMDb code, key or cache of its own
+(cinema-game ADR 0011). It is installed with the `service` extra; the client
+and cache need none of it:
+
+```bash
+pip install "tmdb_cinema_graph[service]"
+```
+
+`create_app(client=...)` in `tmdb_cinema_graph.service.app` builds the FastAPI
+application, answering from a TMDb client, cached or not. Version 1 of its
+API:
+
+| Endpoint | Answers |
+| --- | --- |
+| `GET /v1/health` | `{"status": "ok"}` |
+| `GET /v1/about` | the source (`"tmdb"`), whether its data may be used with AI (`false`, under TMDb's terms), and the attribution TMDb requires |
+| `GET /v1/movies?title=&limit=` | candidate films for a typed title, best first; at most `limit`, from 1 to 20 |
+| `GET /v1/people?name=` | TMDb's best match for a typed name, or nobody |
+| `GET /v1/movies/{id}/cast/match?name=...&name=...` | for each typed name, the film's cast members it means: everyone with the matched name, so that two people of one name can be told apart by ID |
+| `GET /v1/puzzles?difficulty=` | a puzzle of that difficulty (`easy`, `medium` or `hard`): its two ends, a known solution alternating actors and films, and `min_moves` |
+
+People are `{id, name, image_url}` and films are `{id, title, year,
+poster_url}`, with IDs as strings. Typed titles and names are
+trimmed. Names are matched against a cast exactly, then fuzzily, with
+`rapidfuzz`; never with an AI model. An unknown film is a 404, and a refusal
+from TMDb (429 or 5xx) is a 503.
+
+Puzzles are posed by the Cinema Game's random walk over TMDb, moved here
+with its popularity thresholds, film filters and difficulty table
+(`tmdb_cinema_graph.service.puzzles`). Since the move, it never uses a film
+that TMDb flags as adult or softcore. A walk that gives up after its 15
+attempts is a 503. Its `min_moves` is the walk's length, which can be longer
+than the shortest connection.
+
+FastAPI publishes the API's schema at `/openapi.json`.
+
+## Running the service
+
+The service reads two settings from its environment, and will not start
+without either:
+
+| Setting | What it is |
+| --- | --- |
+| `TMDB_API_KEY` | the TMDb API key |
+| `TMDB_CACHE_URL` | the cache's database URL: Postgres in a deployment, or a SQLite URL locally. A bare `postgres://` URL is given the psycopg driver. |
+
+At startup it creates the cache's tables, holding a Postgres advisory lock so
+that instances starting together cannot race, and deletes rows older than the
+cache's 90 days. A cache made by an older version stops it with
+`StaleCacheSchema` (see "Cache behaviour").
+
+Locally, after `poetry install --extras service`:
+
+```bash
+TMDB_API_KEY=... TMDB_CACHE_URL=sqlite:///tmdb_cache.db \
+  uvicorn --factory tmdb_cinema_graph.service.main:app_from_environment
+```
+
+The `Dockerfile` builds an image that runs the same command as a non-root
+user, listening on `$PORT` (8080 by default, as Cloud Run sets it):
+
+```bash
+docker build -t tmdb-cinema-graph-service .
+docker run -p 8080:8080 -e TMDB_API_KEY=... -e TMDB_CACHE_URL=... \
+  tmdb-cinema-graph-service
+```
+
+A deployment gives the service:
+
+- **its own database,** which no other version of the cache shares;
+- **the key as a secret,** never in the image or its settings in plain text.
+  The client hides it in httpx's request log and in TMDb errors (see "The
+  client"), so logging can be turned up safely;
+- **no public access.** Only the game calls it, under its own identity.
+
 ## Moving from Art Graph
 
 Art Graph shipped this client as `art_graph.cinema_data_providers` up to
@@ -81,8 +170,11 @@ The cache's tables are the same, so an existing cache database keeps working.
 conda create -n tmdb-graph python=3.12
 conda activate tmdb-graph
 pip install poetry==2.5.1
-poetry install
+poetry install --extras service
 ```
+
+Without `--extras service`, the client and cache install alone, and the
+service's tests cannot run.
 
 ## Development
 
