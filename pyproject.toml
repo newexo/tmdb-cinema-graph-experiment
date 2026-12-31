@@ -1,13 +1,13 @@
 [project]
 name = "tmdb_cinema_graph"
-version = "0.2.2"
+version = "0.2.3"
 description = "A TMDb client with a database cache, for building cinema graphs"
 authors = [{ name = "Reuben Brasher", email = "rkbrasher@gmail.com" }]
 license = "MIT"
 readme = "README.md"
 # Upper bound is required: Poetry cannot resolve dependencies that cap
-# themselves at <4.0 against an unbounded range. Equivalent to the old
-# Poetry-style `python = "^3.11.5"`. The floor is art-graph's.
+# themselves at <4.0 against an unbounded range. The floor is 3.11.5, not 3.11:
+# soupsieve 3 and later (the versions without known vulnerabilities) require it.
 requires-python = ">=3.11.5,<4.0"
 dependencies = [
     "pydantic>=2.7.3,<3.0.0",
@@ -28,18 +28,17 @@ service = [
 
 [tool.poetry]
 packages = [{ include = "tmdb_cinema_graph" }]
-# Non-package paths reach the SOURCE DISTRIBUTION only. Poetry does not copy
-# files from outside the package directory into a wheel, so data/ and README.md
-# ship in the sdist and nowhere else. Anything that must be importable from an
-# installed wheel has to live inside tmdb_cinema_graph/ (see directories.package_data).
-include = ["data/*", "README.md"]
+# `include` adds files to the source distribution only, unless a format is given.
+# data/ is deliberately absent: it holds data that must never be distributed,
+# in a wheel or an sdist.
+include = ["README.md"]
 
 [tool.poetry.group.dev.dependencies]
-pytest = "^9.1.1"
+pytest = "^9.2.0"
 pytest-asyncio = "^1.3.0"
-coverage = "^7.16.0"
-ruff = "^0.16.7"
-vulture = "^2.16"
+coverage = "^7.18.1"
+ruff = "^0.17.8"
+vulture = "^2.17"
 deptry = "^0.25.1"
 # The cache's concurrency and expiry tests run against Postgres in CI.
 psycopg = {extras = ["binary"], version = "^3.3.10"}
@@ -51,7 +50,7 @@ optional = true
 
 [tool.poetry.group.notebook.dependencies]
 jupyter = "^1.1.1"
-jupyterlab = "^4.6.3"
+jupyterlab = "^4.7.0"
 matplotlib = "^3.11.2"
 seaborn = "^0.13.2"
 
